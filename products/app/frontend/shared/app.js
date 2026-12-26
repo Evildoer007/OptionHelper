@@ -192,11 +192,20 @@ function positionChoiceMenu(choice) {
     top = 0;
     bottom = viewportHeight;
   }
+  // The scale picker resizes its own settings page. Convert viewport distances
+  // back to the menu's CSS pixels before applying its height limit.
+  const scalePicker = choice.firstElementChild?.id === "preference-ui-scale";
+  const zoom = scalePicker ? trigger.currentCSSZoom || Number(choice.ownerDocument.documentElement.style.zoom) || 1 : 1;
+  const gap = scalePicker ? 8 : 6;
   const desiredHeight = Math.min(menu.scrollHeight || 160, 280);
-  const roomBelow = Math.max(0, bottom - rect.bottom - 6);
-  const roomAbove = Math.max(0, rect.top - top - 6);
+  const roomBelow = Math.max(0, (bottom - rect.bottom) / zoom - gap);
+  const roomAbove = Math.max(0, (rect.top - top) / zoom - gap);
   choice.dataset.placement = roomBelow < desiredHeight && roomAbove > roomBelow ? "top" : "bottom";
   menu.style.maxHeight = `${Math.min(280, viewportHeight * .42, choice.dataset.placement === "top" ? roomAbove : roomBelow)}px`;
+  if (scalePicker && menu.scrollHeight > menu.clientHeight) {
+    const selected = menu.querySelector('[aria-selected="true"]');
+    if (selected) menu.scrollTop = selected.offsetTop - (menu.clientHeight - selected.offsetHeight) / 2;
+  }
   if (menu.hasAttribute("popover")) {
     const preferredWidth = choice.dataset.choiceLayout === "research-depth" ? 136
       : choice.closest(".model-picker") ? Math.max(rect.width, 280) : Math.max(rect.width, 270);
