@@ -851,15 +851,17 @@ html[data-theme] .workspace-shell[data-workspace-shell] .composer .composer-atta
 .rail-task-search svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .rail-task-search:hover { background: var(--glass-soft); }
 html[data-native-shell="macos"] .rail-task-search { display: none; }
-.task-search-dialog { width: min(540px, calc(100vw - 40px)); max-height: 70vh; padding: 20px; border: 1px solid var(--glass-edge); border-radius: 22px; background: var(--glass-fill); color: var(--ink); box-shadow: var(--glass-shadow); backdrop-filter: blur(24px); }
+.task-search-dialog { width: min(540px, calc(100vw - 40px)); max-height: 70vh; padding: 20px; border: 1px solid var(--glass-edge); border-radius: 22px; background: var(--color-surface); color: var(--ink); box-shadow: var(--glass-shadow); }
 .task-search-dialog::backdrop { background: rgb(0 0 0 / .28); backdrop-filter: blur(3px); }
-.task-search-dialog header { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
-.task-search-dialog input { min-width: 0; flex: 1; border: 0; border-radius: 12px; padding: 12px; background: var(--glass-soft); color: inherit; font: inherit; }
+.task-search-dialog[open] { display: flex; flex-direction: column; }
+.task-search-dialog header { display: flex; flex: none; gap: 12px; align-items: center; margin-bottom: 14px; }
+.task-search-dialog input { min-width: 0; flex: 1; border: 0; border-radius: 12px; padding: 12px; background: var(--color-ground); color: inherit; font: inherit; }
+.task-search-dialog > div { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .task-search-dialog > div button {
   display: block; width: 100%; text-align: start; overflow-wrap: anywhere;
   border: 0; background: transparent; color: inherit; font: inherit; cursor: default; border-radius: 10px; padding: 12px;
 }
-.task-search-dialog > div button:is(:hover, :focus-visible) { background: var(--glass-soft); }
+.task-search-dialog > div button:is(:hover, :focus-visible) { background: var(--color-ground); }
 @media (prefers-reduced-motion: reduce) { .task-item .task-item__date { transition: none; } }
 
 /* Elevation belongs to the rounded form, never its full-width wrappers. */
