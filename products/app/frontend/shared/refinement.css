@@ -1985,7 +1985,7 @@ html { font-size: 14px; }
   background: transparent;
   color: #404040;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 630;
   text-align: left;
   text-decoration: none;
@@ -3223,5 +3223,25 @@ html[data-native-shell="macos"] .workspace-shell.workspace-shell--desk[data-work
   .process-tool-group > summary::after { grid-column: 2; grid-row: 1 / 3; }
 }
 
-/* macOS exposes the sidebar action in its native titlebar and menu. */
+.workbench-head [data-rail-collapse-toggle] {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-muted);
+}
+.workbench-head [data-rail-collapse-toggle] > svg { width: 19px; height: 19px; }
+.workbench-head [data-rail-collapse-toggle]:is(:hover, [aria-expanded="true"]) {
+  background: var(--color-ground);
+  color: var(--color-ink);
+  transform: none;
+}
+
+/* The native titlebar and the mobile task drawer provide their own controls. */
 html[data-native-shell="macos"] [data-rail-collapse-toggle] { display: none !important; }
+@media (max-width: 700px) {
+  .workbench-head [data-rail-collapse-toggle] { display: none; }
+}
