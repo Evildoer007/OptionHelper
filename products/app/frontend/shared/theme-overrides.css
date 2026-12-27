@@ -847,6 +847,21 @@ html[data-theme] .workspace-shell[data-workspace-shell] .composer .composer-atta
 .task-list__row:hover .task-item__date, .task-list__row:focus-within .task-item__date { opacity: 1; }
 @media (hover: none) { .task-item .task-item__date { opacity: .65; } }
 .rail-section-label { display: flex; align-items: center; justify-content: space-between; }
+.rail-archive-back, .mobile-archive-toggle, .mobile-library-toggle {
+  border: 0;
+  border-radius: 7px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.rail-archive-back:not([hidden]) { display: inline-flex; align-items: center; gap: 3px; }
+.rail-archive-back svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.mobile-task-drawer .task-context__head { align-items: center; gap: 6px; }
+.mobile-archive-toggle { margin-inline-start: auto; }
+.mobile-archive-toggle, .mobile-library-toggle { padding: 8px 4px; color: var(--color-muted); font-size: 13px; }
+:is(.rail-archive-back, .mobile-archive-toggle, .mobile-library-toggle):is(:hover, :focus-visible) { color: var(--color-ink); }
 .rail-task-search { display: inline-grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: default; padding: 5px; }
 .rail-task-search svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .rail-task-search:hover { background: var(--glass-soft); }
@@ -1033,44 +1048,149 @@ html[data-theme] .workspace-shell[data-workspace-shell] .composer .composer-atta
   .workspace-shell .composer-attach-control, .workspace-shell .composer-attach-label { transition: none !important; }
 }
 
-/* Settings uses the workspace top layer; its iframe does not replace the chat. */
+/* Keep the library header and search in place while narrowing the list. */
 .report-library {
   box-sizing: border-box;
-  width: min(720px, calc(100vw - 24px));
-  max-height: min(720px, calc(100dvh - 72px));
-  padding: clamp(14px, 3vw, 24px);
+  --library-inset: clamp(16px, 3vw, 24px);
+  width: min(740px, calc(100vw - 24px));
+  height: min(620px, 85dvh);
+  padding: 0;
   border: 1px solid var(--glass-edge);
-  border-radius: 18px;
-  background: var(--color-surface);
-  color: var(--color-ink);
-  box-shadow: 0 16px 48px rgb(0 0 0 / .17);
-  overflow: hidden;
-}
-.report-library[open] { display: flex; flex-direction: column; gap: 12px; }
-.report-library::backdrop { background: rgb(0 0 0 / .18); }
-.report-library__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.report-library__header h2 { margin: 0; font-size: 20px; }
-.report-library__header h2:focus { outline: none; }
-.report-library__search {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 9px 11px;
-  border: 1px solid var(--color-rule);
-  border-radius: 9px;
+  border-radius: 24px;
   background: var(--color-paper);
   color: var(--color-ink);
-  font: inherit;
+  overflow: hidden;
 }
-.report-library__results { min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.report-library__task { display: block; margin-block: 3px 7px; font-size: 13px; color: var(--color-muted); overflow-wrap: anywhere; }
-.report-library__delivery {
+.report-library[open] { display: flex; flex-direction: column; }
+.report-library::backdrop { background: rgb(0 0 0 / .28); }
+.report-library__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 15px 16px 12px var(--library-inset);
+  border-bottom: 1px solid var(--color-rule);
+}
+.report-library__header h2 { margin: 0; font-size: 16px; }
+.report-library__header h2:focus { outline: none; }
+html[data-theme] .report-library .report-library__search {
+  box-sizing: border-box;
+  flex: none;
+  align-self: stretch;
+  width: auto;
+  margin: 16px var(--library-inset) 6px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-ink) 5%, transparent);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 14px;
+}
+html[data-theme] .report-library .report-library__search::placeholder { color: var(--color-muted); opacity: 1; }
+html[data-theme] .report-library .report-library__search:focus { outline: none; background: color-mix(in srgb, var(--color-ink) 8%, transparent); }
+html[data-theme] .report-library > .report-empty { margin: auto; padding: 0 var(--library-inset); background: transparent; text-align: center; }
+.report-library__results {
+  display: block;
+  margin: 0 var(--library-inset) 12px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+html[data-theme] .report-library__results .report-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
+  gap: 14px;
+  padding: 17px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
-.report-library__format { font-size: 13px; color: var(--color-ink-soft); overflow-wrap: anywhere; }
+html[data-theme] .report-library__results .report-item[hidden], .report-library__results .report-item::after { display: none; }
+html[data-theme] .report-library__results .report-item:not([hidden]) ~ .report-item { border-top: 1px solid var(--color-rule); }
+.report-library__summary { min-width: 0; }
+.report-library__summary .report-item__heading { justify-content: start; align-items: center; gap: 6px; }
+.report-library__summary .state-indicator[data-state="succeeded"] { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+.report-library__summary a { min-width: 0; color: inherit; text-decoration: none; }
+.report-library__summary a:is(:hover, :focus-visible) { color: var(--color-ink-soft); text-decoration: underline; text-underline-offset: 3px; outline: none; }
+.report-library__summary strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.report-library__details, .report-library__details small {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.report-library__details:not(:empty) { display: flex; gap: 10px; margin-top: 3px; }
+.report-library__details :is(small, time) { flex: none; font-variant-numeric: tabular-nums; }
+.report-library__task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.report-library__delivery { display: flex; align-items: center; justify-content: flex-end; gap: 10px; max-width: 264px; }
+.report-library__delivery .report-item__actions { flex: none; }
+html[data-theme] .report-library__format {
+  box-sizing: border-box;
+  min-width: 76px;
+  max-width: 150px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-ink-soft);
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.report-library__picker {
+  display: inline-flex;
+  position: relative;
+  min-width: 0;
+  max-width: 150px;
+}
+html[data-theme] .report-library__picker select {
+  appearance: none;
+  padding-inline: 10px 26px;
+  max-width: 100%;
+  background-color: color-mix(in srgb, var(--color-ink) 5%, transparent);
+  cursor: pointer;
+}
+.report-library__picker::after {
+  content: "";
+  position: absolute;
+  right: 11px;
+  top: calc(50% - 5px);
+  width: 6px;
+  height: 6px;
+  border: solid var(--color-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.report-library__delivery .report-item__actions a { width: 32px; height: 32px; color: var(--color-ink-soft); }
+.report-library__delivery .report-item__actions svg { width: 18px; height: 18px; }
+html[data-theme] .report-library__delivery :is(a, select):is(:hover, :focus-visible) {
+  outline: none;
+  background: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  color: var(--color-ink);
+  cursor: pointer;
+}
+@media (max-width: 560px) {
+  html[data-theme] .report-library__results .report-item { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px 0; }
+  .report-library__delivery { justify-content: space-between; max-width: none; }
+  .report-library__picker { max-width: 48%; }
+  html[data-theme] .report-library__format { min-width: 0; }
+  .report-library__summary strong { font-size: 15px; }
+}
 
+/* Settings uses the workspace top layer; its iframe does not replace the chat. */
 .workspace-settings-dialog,
 .setup-page {
   --settings-close-inset: 16px;
