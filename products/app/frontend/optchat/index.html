@@ -23,7 +23,10 @@
       <aside class="workspace-rail workspace-rail--unbranded" id="workspace-rail">
         <section class="rail-mode-area" aria-label="工作模式"><div class="mode-switch mode-switch--rail" data-mode-switch><button type="button" data-mode="chat">OptChat</button></div></section>
         <button class="rail-new-task" type="button" data-new-task><span aria-hidden="true">＋</span><span class="rail-new-task__label">新建任务</span></button>
-        <section class="task-rail" aria-label="任务历史"><p class="rail-section-label">最近任务</p><div class="task-list" id="rail-task-list" data-task-list></div></section>
+        <section class="task-rail" aria-label="任务历史"><p class="rail-section-label">
+          <span data-recent-label>最近任务</span>
+          <button class="rail-archive-back" type="button" data-archive-toggle aria-label="返回最近任务" title="返回最近任务" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>归档任务</button>
+        </p><div class="task-list" id="rail-task-list" data-task-list></div></section>
         <footer class="rail-footer" data-account-menu-root>
           <button class="rail-account-trigger" type="button" data-account-menu-toggle aria-haspopup="menu" aria-controls="account-menu" aria-expanded="false">
             <img class="rail-account-trigger__mark" data-account-avatar src="/app/assets/icons/optionhelper-mark.svg" width="22" height="22" alt="" aria-hidden="true"><strong class="rail-account-trigger__name" data-account-label>用户</strong>
@@ -33,6 +36,7 @@
             <div class="rail-account-menu__identity"><strong data-account-menu-label>用户</strong></div>
             <div class="rail-account-menu__separator" aria-hidden="true"></div>
             <a class="rail-account-menu__item" data-settings-link href="/settings" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><circle cx="12" cy="12" r="4"></circle></svg><span>设置中心</span></a>
+            <button class="rail-account-menu__item" type="button" data-archive-toggle role="menuitem" aria-controls="rail-task-list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></svg><span>归档任务</span></button>
             <button class="rail-account-menu__item" type="button" data-account-report-library role="menuitem" aria-haspopup="dialog" aria-controls="workspace-report-library"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7"/></svg><span>报告库</span></button>
             <button class="rail-account-menu__item rail-account-menu__item--logout" type="button" data-logout role="menuitem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 5.5H6.75A2.75 2.75 0 0 0 4 8.25v7A2.75 2.75 0 0 0 6.75 18h3.75"></path><path d="M14 8.25 17.75 12 14 15.75M8.5 12h9.25"></path></svg><span>退出登录</span></button>
           </div>
@@ -65,7 +69,14 @@
       <div class="workspace-sheet-scrim" data-report-scrim hidden aria-hidden="true"></div>
       <aside class="task-context" id="task-context" aria-label="任务与交付" aria-hidden="true" inert hidden><header class="task-context__head"><div><p class="context-kicker" data-report-panel-kicker>当前任务</p><h2 data-report-panel-title>任务与交付</h2></div><button class="close-control" type="button" data-report-close aria-label="收起任务与交付"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header><section class="task-context__group" data-report-task-operations><p class="context-kicker">后台运行</p><div class="operation-list" id="operation-list" aria-live="polite"></div></section><section class="task-context__group"><p class="context-kicker" data-report-library-kicker>报告</p><div class="report-list" id="report-list"></div></section><p class="report-feedback" id="report-feedback" hidden role="status"></p><section class="task-context__group task-context__group--bottom"><p class="context-copy" data-report-panel-copy>运行状态与交付物均绑定当前任务。结果状态未知时不会自动重算。</p></section></aside>
       <div class="workspace-sheet-scrim" data-task-history-scrim hidden aria-hidden="true"></div>
-      <aside class="mobile-task-drawer" id="mobile-task-drawer" aria-label="任务历史" aria-hidden="true" inert hidden><header class="task-context__head"><div><p class="context-kicker">当前工作区</p><h2>任务历史</h2></div><button class="close-control" type="button" data-task-history-close aria-label="收起任务历史"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header><div class="task-list mobile-task-list" id="mobile-task-list" data-task-list data-mobile-task-list></div></aside>
+      <aside class="mobile-task-drawer" id="mobile-task-drawer" aria-label="任务历史" aria-hidden="true" inert hidden>
+        <header class="task-context__head">
+          <h2 data-mobile-task-title>最近任务</h2>
+          <button class="mobile-archive-toggle" type="button" data-archive-toggle aria-controls="mobile-task-list"><span>归档任务</span></button>
+          <button class="mobile-library-toggle" type="button" data-open-library aria-haspopup="dialog" aria-controls="workspace-report-library">报告库</button>
+          <button class="close-control" type="button" data-task-history-close aria-label="收起任务历史"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </header>
+        <div class="task-list mobile-task-list" id="mobile-task-list" data-task-list data-mobile-task-list></div></aside>
     </div>
     <dialog class="attachment-lightbox" id="attachment-lightbox" aria-labelledby="attachment-lightbox-title"><div class="attachment-lightbox__frame"><div class="attachment-lightbox__head"><strong id="attachment-lightbox-title">图片预览</strong><button class="close-control" type="button" data-attachment-lightbox-close aria-label="关闭图片预览"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><img data-attachment-lightbox-image src="/capability/assets/icons/optionhelper-app-icon-tile-light.svg" alt=""><p data-attachment-lightbox-name></p></div></dialog>
     <script type="module" src="/app/frontend/optchat/optchat.js"></script>
