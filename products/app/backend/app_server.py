@@ -2259,6 +2259,23 @@ class _AppRequestHandler(BaseHTTPRequestHandler):
             self.app.audit.record(AuditEvent(action="task.pin", principal_id=identity.principal_id, tenant_id=identity.tenant_id, outcome="succeeded", decision="allow", reference=task_id, request_id=request_id))
             self._json(HTTPStatus.OK, {"task": task})
             return
+        if path.startswith("/api/tasks/") and path.endswith("/archive"):
+            self.app.policy.require(identity.role, "conversation.write")
+            task_id = path.removeprefix("/api/tasks/").removesuffix("/archive").rstrip("/")
+            _only_fields(body, {"archived"})
+            archived = body.get("archived")
+            if archived is True and self.app.operations.active_summaries(identity, [task_id]).get(task_id):
+                raise UserActionError(
+                    "task_operations_active",
+                    "任务仍在运行，暂不能归档。",
+                    stage="task",
+                    next_step="请等待运行结束后再归档。",
+                )
+            task = self.app.tasks.set_archived(identity, task_id, archived)
+            action = "task.archive" if archived else "task.restore"
+            self.app.audit.record(AuditEvent(action=action, principal_id=identity.principal_id, tenant_id=identity.tenant_id, outcome="succeeded", decision="allow", reference=task_id, request_id=request_id))
+            self._json(HTTPStatus.OK, {"task": task})
+            return
         if path.startswith("/api/tasks/") and path.endswith("/rename"):
             self.app.policy.require(identity.role, "conversation.write")
             task_id = path.removeprefix("/api/tasks/").removesuffix("/rename").rstrip("/")
