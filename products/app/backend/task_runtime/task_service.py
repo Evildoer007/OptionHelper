@@ -123,6 +123,7 @@ class TaskService:
                     "task_id": task["task_id"],
                     "subject": task.get("subject", ""),
                     "pinned": task.get("pinned") is True,
+                    "archived": task.get("archived") is True,
                     "created_at": task.get("created_at", ""),
                     "updated_at": task.get("updated_at", ""),
                 }
@@ -193,6 +194,19 @@ class TaskService:
             return value
 
         return self._public_task(self._state.update("tasks", update)[task_id])
+
+    def set_archived(self, identity: SessionIdentity, task_id: str, archived: bool) -> dict[str, Any]:
+        """Move a task between lists without replaying or changing its conversation."""
+        if not isinstance(archived, bool):
+            raise ValidationError("archived必须为布尔值")
+
+        def update(value: dict[str, Any]) -> dict[str, Any]:
+            task = _owned_task(value, identity, task_id, "conversation.write")
+            task["archived"] = archived
+            return value
+
+        self._state.update("tasks", update)
+        return {"task_id": task_id, "archived": archived}
 
     def delete(self, identity: SessionIdentity, task_id: str) -> dict[str, Any]:
         """Recoverably remove one owned task after its full session tree.
