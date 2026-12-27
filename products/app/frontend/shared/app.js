@@ -686,6 +686,27 @@ export async function configureModelPicker(picker) {
   enhanceSelects(picker.parentElement || document);
 }
 
+// Search inputs otherwise consume the first Escape to clear the query.
+export function bindSearchDismissal(dialog, dismiss) {
+  let composing = false;
+  let dismissingComposition = false;
+  dialog.addEventListener("compositionstart", () => { composing = true; });
+  dialog.addEventListener("compositionend", () => { composing = false; });
+  dialog.addEventListener("keydown", event => {
+    event.stopPropagation();
+    dismissingComposition = event.key === "Escape" && (composing || event.isComposing || event.keyCode === 229);
+    if (event.key !== "Escape" || dismissingComposition || event.defaultPrevented) return;
+    event.preventDefault();
+    dismiss();
+  });
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    if (!composing && !dismissingComposition) dismiss();
+    dismissingComposition = false;
+  });
+  dialog.addEventListener("close", () => { composing = dismissingComposition = false; });
+}
+
 function installTaskSearch(shell) {
   const dialog = document.createElement("dialog");
   dialog.className = "task-search-dialog";
@@ -697,9 +718,13 @@ function installTaskSearch(shell) {
   const close = document.createElement("button");
   close.type = "button";
   setCloseControl(close, "关闭搜索");
-  const closeSearch = () => { dialog.inert = true; animateSurface(dialog, "exit", () => { dialog.close(); dialog.inert = false; }); };
+  const closeSearch = () => {
+    if (!dialog.open || dialog.inert) return;
+    dialog.inert = true;
+    animateSurface(dialog, "exit", () => { dialog.close(); dialog.inert = false; });
+  };
   close.onclick = closeSearch;
-  dialog.addEventListener("cancel", event => { event.preventDefault(); closeSearch(); });
+  bindSearchDismissal(dialog, closeSearch);
   const header = document.createElement("header");
   header.append(input, close);
   const list = document.createElement("div");
@@ -716,13 +741,41 @@ function installTaskSearch(shell) {
       button.onclick = () => { dialog.close(); target._searchSelect?.(String(task.task_id)); };
       list.append(button);
     }
-    if (!list.children.length) { const empty = document.createElement("p"); empty.textContent = query ? "未找到任务" : "尚无任务"; list.append(empty); }
+    if (!list.children.length) {
+      const empty = document.createElement("p");
+      empty.textContent = query ? "未找到任务" : target?.dataset.archived === "true" ? "暂无归档任务" : "尚无任务";
+      list.append(empty);
+    }
   };
   input.oninput = render;
-  input.onkeydown = event => { if (event.key === "ArrowDown" || event.key === "Enter") { event.preventDefault(); list.querySelector("button")?.focus(); } };
+  input.onkeydown = event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "ArrowDown" || event.key === "Enter") {
+      event.preventDefault();
+      list.querySelector("button")?.focus();
+    }
+  };
+  list.onkeydown = event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    const current = event.target;
+    if (event.key === "ArrowUp") (current.previousElementSibling || input).focus();
+    else current.nextElementSibling?.focus();
+  };
   dialog.append(header, list);
   document.body.append(dialog);
-  const open = () => { render(); dialog.inert = false; if (!dialog.open) dialog.showModal(); animateSurface(dialog); input.focus(); };
+  const open = () => {
+    if (dialog.inert || (!dialog.open && document.querySelector("dialog[open]"))) return;
+    if (!dialog.open) {
+      input.value = "";
+      input.placeholder = shell.querySelector("#rail-task-list")?.dataset.archived === "true" ? "搜索归档任务" : "搜索任务";
+      render();
+      dialog.showModal();
+      animateSurface(dialog);
+    }
+    input.focus();
+  };
   window.addEventListener("optionhelper:search-tasks", open);
   document.addEventListener("keydown", event => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); open(); } });
   const search = document.createElement("button");
@@ -1047,7 +1100,7 @@ export function renderTaskList(target, tasks, activeTaskId, onSelect, actions = 
   if (!tasks.length) {
     const empty = document.createElement("p");
     empty.className = "task-item task-item--empty";
-    empty.textContent = "尚无任务";
+    empty.textContent = target.dataset.archived === "true" ? "暂无归档任务" : "尚无任务";
     target.replaceChildren(empty);
     return;
   }
@@ -1163,8 +1216,8 @@ export function renderTaskList(target, tasks, activeTaskId, onSelect, actions = 
     doc.removeEventListener("scroll", onViewportChange, true);
     doc.defaultView?.removeEventListener("resize", onViewportChange);
   };
-  const pinIcon = () => {
-    const icon = createIcon(["M5 2.5h6M6 2.5v4l-2 2v1h8v-1l-2-2v-4M8 9.5v4"]);
+  const outlineIcon = (path) => {
+    const icon = createIcon([path]);
     icon.querySelector("path").setAttribute("fill", "none");
     icon.querySelector("path").setAttribute("stroke", "currentColor");
     icon.querySelector("path").setAttribute("stroke-width", "1.3");
@@ -1172,6 +1225,9 @@ export function renderTaskList(target, tasks, activeTaskId, onSelect, actions = 
     icon.querySelector("path").setAttribute("stroke-linejoin", "round");
     return icon;
   };
+  const pinIcon = () => outlineIcon("M5 2.5h6M6 2.5v4l-2 2v1h8v-1l-2-2v-4M8 9.5v4");
+  const archiveIcon = () => outlineIcon("M1.5 2h13v3.5h-13zM2.8 5.5V14h10.4V5.5M6.5 8.5h3");
+  const restoreIcon = () => outlineIcon("M2 6a6 6 0 1 1 .6 5M2 2v4h4M8 5v3l2 1.5");
   const entries = [...tasks].sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true)).map((task) => {
     const row = doc.createElement("div");
     row.className = "task-list__row";
@@ -1211,7 +1267,7 @@ export function renderTaskList(target, tasks, activeTaskId, onSelect, actions = 
     button.append(taskTitle, taskDate);
     button.addEventListener("click", () => onSelect(button.dataset.taskId));
     row.append(button);
-    if (typeof actions.onPin === "function" || typeof actions.onRename === "function" || typeof actions.onDelete === "function") {
+    if ([actions.onPin, actions.onRename, actions.onArchive, actions.onDelete].some(handler => typeof handler === "function")) {
       const targetScope = String(target.id || "tasks").replace(/[^A-Za-z0-9_-]/g, "-");
       const menuId = `task-menu-${targetScope}-${task.task_id}`;
       const trigger = doc.createElement("button");
@@ -1252,6 +1308,7 @@ export function renderTaskList(target, tasks, activeTaskId, onSelect, actions = 
         };
         addAction(task.pinned === true ? "取消置顶" : "置顶任务", "task-menu__action", actions.onPin, pinIcon);
         addAction("重命名", "task-menu__action", actions.onRename, editIcon);
+        addAction(task.archived ? "恢复任务" : "归档任务", "task-menu__action", actions.onArchive, task.archived ? restoreIcon : archiveIcon);
         addAction("删除任务", "task-menu__action task-menu__action--danger", actions.onDelete, trashIcon);
       };
       const showMenu = (initialItem) => {
@@ -1968,6 +2025,74 @@ export function renderMessages(target, messages, emptyText = "输入任务要求
   if (!target._conversationScroll?.refresh({ previousScrollTop })) target.scrollTop = target.scrollHeight;
 }
 
+function reportArtifactTitle(artifact) {
+  return artifact.name === "position-amounts.html" ? "名义规模金额附表（原始交付）" : artifact.display_name || artifact.name;
+}
+
+function createDeliveryActions(reportId, titleLink = null) {
+  const actions = document.createElement("div");
+  actions.className = "report-item__actions";
+  const preview = document.createElement("a");
+  const download = document.createElement("a");
+  setMessageActionIcon(preview, "预览报告", "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Zm13 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z");
+  setMessageActionIcon(download, "下载报告", "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5");
+  for (const link of [preview, download, titleLink].filter(Boolean)) {
+    link.target = "_blank";
+    link.rel = "noopener";
+  }
+  actions.append(preview, download);
+  const setFile = (artifact, label) => {
+    const name = artifact.name.split("/").map(encodeURIComponent).join("/");
+    const path = artifact.url || `/api/reports/${encodeURIComponent(reportId)}/artifacts/${name}`;
+    preview.href = path;
+    preview.setAttribute("aria-label", `预览${label}`);
+    download.href = `${path}?download=1#display_name=${encodeURIComponent(reportArtifactTitle(artifact))}`;
+    download.setAttribute("aria-label", `下载${label}`);
+    if (titleLink) {
+      titleLink.href = path;
+      titleLink.title = `预览${label}`;
+    }
+  };
+  return { actions, setFile };
+}
+
+function libraryDelivery(reportId, title, artifacts, titleLink) {
+  const isSupplement = item => item.name === "position-amounts.html" || item.role === "supplement";
+  artifacts.sort((a, b) => Number(isSupplement(a)) - Number(isSupplement(b)));
+  const delivery = document.createElement("div");
+  delivery.className = "report-library__delivery";
+  const { actions, setFile } = createDeliveryActions(reportId, titleLink);
+  const format = document.createElement(artifacts.length > 1 ? "select" : "span");
+  format.className = "report-library__format";
+  const extensions = artifacts.map(item => item.name.split(".").at(-1).toUpperCase());
+  const captions = artifacts.map((item, index) => {
+    if (isSupplement(item)) return reportArtifactTitle(item);
+    if (!artifacts.some((other, i) => i !== index && !isSupplement(other)
+      && extensions[i] === extensions[index])) return extensions[index];
+    return artifacts.some(other => other !== item && other.display_name === item.display_name)
+      ? item.name : reportArtifactTitle(item);
+  });
+  const selectFile = index => {
+    format.title = reportArtifactTitle(artifacts[index]);
+    setFile(artifacts[index], `${title} ${captions[index]}`);
+  };
+  if (artifacts.length > 1) {
+    format.setAttribute("aria-label", `${title}的文件格式`);
+    captions.forEach((caption, index) => format.add(new Option(caption, String(index))));
+    format.addEventListener("change", () => selectFile(format.selectedIndex));
+    const picker = document.createElement("span");
+    picker.className = "report-library__picker";
+    picker.append(format);
+    delivery.append(picker);
+  } else {
+    format.textContent = captions[0];
+    delivery.append(format);
+  }
+  selectFile(0);
+  delivery.append(actions);
+  return delivery;
+}
+
 export function renderReports(target, reports, { showTask = false, emptyText = "当前任务尚无报告。" } = {}) {
   if (!target) return;
   if (!reports?.length) {
@@ -1991,72 +2116,59 @@ export function renderReports(target, reports, { showTask = false, emptyText = "
     const statusLabel = status === "succeeded" ? "已完成"
       : status === "partial" ? "部分完成" : status === "failed" ? "生成失败" : status || "状态未知";
     setStatusIcon(meta, statusLabel, status);
-    heading.append(name, meta);
-    card.append(heading);
-    if (showTask && report.task_subject) {
-      const source = document.createElement("small");
-      source.className = "report-library__task";
-      source.textContent = report.task_subject;
-      card.append(source);
-    }
     const visibleArtifacts = [preferred, ...artifacts.filter(item => item !== preferred)]
       .filter((item, index, items) => item?.name && !item.name.startsWith("assets/")
         && /\.(html|pdf|docx)$/i.test(item.name)
         && items.findIndex(other => other?.name === item.name && other?.url === item.url) === index);
+
+    if (showTask) {
+      const summary = document.createElement("div");
+      summary.className = "report-library__summary";
+      const titleLink = visibleArtifacts.length ? document.createElement("a") : null;
+      if (titleLink) titleLink.append(name);
+      else name.title = title;
+      heading.append(titleLink || name, meta);
+      summary.append(heading);
+      const subject = String(report.task_subject || "").trim();
+      const date = report.report_date || report.updated_at || report.created_at;
+      const details = document.createElement("div");
+      details.className = "report-library__details";
+      if (subject && (!date || !title.includes(subject))) {
+        const source = document.createElement("span");
+        source.className = "report-library__task";
+        source.textContent = subject;
+        source.title = subject;
+        details.append(source);
+      }
+      if (date) {
+        const time = document.createElement("time");
+        time.dateTime = date;
+        time.textContent = String(date).slice(0, 10);
+        details.append(time);
+      }
+      summary.append(details);
+      card.append(summary);
+      if (titleLink) card.append(libraryDelivery(report.report_run_id, title, visibleArtifacts, titleLink));
+      return card;
+    }
+
+    heading.append(name, meta);
+    card.append(heading);
     for (const artifact of visibleArtifacts) {
-      const filename = artifact.display_name || artifact.name;
-      const isAmountTable = artifact.name === "position-amounts.html";
-      let artifactTitle = artifact === preferred && !showTask ? title
-        : isAmountTable ? "名义规模金额附表（原始交付）" : filename;
-      let delivery = card;
-      if (showTask) {
-        delivery = document.createElement("div");
-        delivery.className = "report-library__delivery";
-        const caption = document.createElement("span");
-        caption.className = "report-library__format";
-        const extension = artifact.name.split(".").at(-1);
-        const repeatedName = visibleArtifacts.some(other => other !== artifact
-          && other.display_name === filename && other.name !== "position-amounts.html");
-        caption.textContent = artifactTitle;
-        if (!isAmountTable && repeatedName) {
-          artifactTitle = artifactDisplayName(artifact.name);
-          caption.textContent = artifactTitle;
-        } else if (!isAmountTable && artifact.role !== "supplement"
-          && (artifact === preferred || filename === `${String(title).trim()}.${extension}`)) {
-          caption.textContent = extension.toUpperCase();
-        }
-        caption.title = filename;
-        delivery.append(caption);
-        card.append(delivery);
-      } else if (artifact !== preferred) {
+      const captionText = reportArtifactTitle(artifact);
+      if (artifact !== preferred) {
         const label = document.createElement("div");
         label.className = "report-item__heading";
         const caption = document.createElement("span");
         caption.className = "report-meta";
-        caption.textContent = artifactTitle;
-        caption.title = artifactTitle;
+        caption.textContent = captionText;
+        caption.title = captionText;
         label.append(caption);
         card.append(label);
       }
-      const encodedArtifactName = String(artifact.name).split("/").map(encodeURIComponent).join("/");
-      const artifactPath = artifact.url || `/api/reports/${encodeURIComponent(report.report_run_id)}/artifacts/${encodedArtifactName}`;
-      const actions = document.createElement("div");
-      actions.className = "report-item__actions";
-      const preview = document.createElement("a");
-      preview.href = artifactPath;
-      preview.target = "_blank";
-      preview.rel = "noopener";
-      setMessageActionIcon(preview, `预览${artifactTitle}`, "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Zm13 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z");
-      preview.title = "预览报告";
-      const download = document.createElement("a");
-      const downloadName = artifact === preferred ? artifact.display_name || title : isAmountTable ? artifactTitle : filename;
-      download.href = `${artifactPath}?download=1#display_name=${encodeURIComponent(downloadName)}`;
-      download.target = "_blank";
-      download.rel = "noopener";
-      setMessageActionIcon(download, `下载${artifactTitle}`, "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5");
-      download.title = "下载报告";
-      actions.append(preview, download);
-      delivery.append(actions);
+      const { actions, setFile } = createDeliveryActions(report.report_run_id);
+      setFile(artifact, artifact === preferred ? title : captionText);
+      card.append(actions);
     }
     return card;
   }));
