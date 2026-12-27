@@ -244,7 +244,7 @@ import {ACTIVITY_VISUALS, activityForEvent} from '/app/frontend/shared/activity-
 import { createBloubAvatar } from '/app/frontend/shared/bloub-avatar.js';
 import { bindComposerKeyboard, enhanceSelects, clearMessage, configureModelPicker, createReasoningDisclosure, initializeWorkspace, message, renderMessages, renderReports, renderTaskList, request, safeJson, settingsURLFor, openWorkspaceSettings, taskIdFromLocation } from "/app/frontend/shared/app.js";
 import { withoutFactReferences } from "/app/frontend/shared/reply-presentation.js";
-import { animateSurface, setMotionText, MODEL_CONFIGURATION_CHANGED, setCloseControl, setMessageActionIcon, setStatusIcon, operationActivity, reportPresentation } from "/app/frontend/shared/app.js";
+import { animateSurface, bindSearchDismissal, setMotionText, MODEL_CONFIGURATION_CHANGED, setCloseControl, setMessageActionIcon, setStatusIcon, operationActivity, reportPresentation } from "/app/frontend/shared/app.js";
 import { prepareAttachmentFiles } from "/app/frontend/optchat/video-attachments.js";
 import { ATTACHMENT_ACCEPT, attachmentMediaType, validateAttachments } from "/app/frontend/optchat/attachment-utils.js";
 import { createThinkingOrb } from "/app/frontend/shared/thinking-orb.js";
@@ -281,7 +281,9 @@ export function decorateReportLibrary(target, reportRuns = [], onEdit = () => {}
       const marker = document.createElement('small');
       marker.dataset.reportCopy = 'true';
       marker.textContent = copyLabel;
-      card.querySelector('.report-item__heading')?.after(marker);
+      const details = card.querySelector('.report-library__details');
+      if (details) details.prepend(marker);
+      else card.querySelector('.report-item__heading')?.after(marker);
     }
     if (String(report.status || '') !== 'succeeded') return;
     let actions = card.querySelector('.report-item__actions');
@@ -304,8 +306,8 @@ export function decorateReportLibrary(target, reportRuns = [], onEdit = () => {}
 }
 
 function installWorkspaceReportLibrary(shell, onEdit) {
-  const trigger = shell.querySelector("[data-account-report-library]");
-  if (!trigger) return;
+  const triggers = shell.querySelectorAll("[data-account-report-library], [data-open-library]");
+  if (!triggers.length) return;
   const dialog = document.createElement("dialog");
   dialog.id = "workspace-report-library";
   dialog.className = "report-library";
@@ -321,34 +323,36 @@ function installWorkspaceReportLibrary(shell, onEdit) {
   const search = dialog.querySelector("input");
   const status = dialog.querySelector("[data-library-status]");
   const results = dialog.querySelector("[data-library-results]");
-  let reports = [];
+  let rows = [];
   let load = null;
+  let returnFocus = null;
   setCloseControl(close, "关闭报告库");
   document.body.append(dialog);
-  const render = () => {
+  const filterReports = () => {
     const query = search.value.trim().toLocaleLowerCase();
-    const visible = query ? reports.filter(report => (
-      `${reportPresentation(report).title} ${report.task_subject || ""}`.toLocaleLowerCase().includes(query)
-    )) : reports;
-    renderReports(results, visible, { showTask: true, emptyText: query ? "没有匹配的报告。" : "暂无报告。" });
-    decorateReportLibrary(results, visible, onEdit);
+    let matches = 0;
+    for (const { row, text } of rows) {
+      row.hidden = !text.includes(query);
+      if (!row.hidden) matches++;
+    }
+    status.hidden = matches > 0;
+    if (!matches) status.textContent = query ? "没有匹配的报告。" : "暂无报告。";
+    results.scrollTop = 0;
   };
   close.addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
     load?.abort();
-    shell.querySelector("[data-account-menu-toggle]")?.focus({ preventScroll: true });
+    rows = [];
+    results.replaceChildren();
+    returnFocus?.focus({ preventScroll: true });
   });
-  dialog.addEventListener("keydown", (event) => {
-    event.stopPropagation();
-    if (event.key === "Escape" && !event.isComposing) {
-      event.preventDefault();
-      dialog.close();
-    }
-  });
-  search.addEventListener("input", render);
-  trigger.addEventListener("click", async () => {
+  bindSearchDismissal(dialog, () => dialog.close());
+  search.addEventListener("input", filterReports);
+  const openLibrary = async event => {
     if (dialog.open) return;
+    returnFocus = event.currentTarget.closest(".mobile-task-drawer")
+      ? event.currentTarget : shell.querySelector("[data-account-menu-toggle]");
     load?.abort();
     const controller = new AbortController();
     load = controller;
@@ -361,14 +365,22 @@ function installWorkspaceReportLibrary(shell, onEdit) {
     try {
       const response = await request("/api/reports", { signal: controller.signal });
       if (controller.signal.aborted || !dialog.open) return;
-      reports = response.reports || [];
+      const reports = response.reports || [];
+      if (reports.length) {
+        renderReports(results, reports, { showTask: true });
+        decorateReportLibrary(results, reports, onEdit);
+      }
+      rows = reports.map((report, index) => ({
+        row: results.children[index],
+        text: `${reportPresentation(report).title} ${report.task_subject || ""}`.toLocaleLowerCase(),
+      }));
       search.disabled = false;
-      status.hidden = true;
-      render();
+      filterReports();
     } catch {
       if (!controller.signal.aborted && dialog.open) status.textContent = "暂时无法读取报告库。请关闭后重试。";
     }
-  });
+  };
+  triggers.forEach(trigger => trigger.addEventListener("click", openLibrary));
 }
 
 const prioritizedOperationRows = (operations = [], limit = 8) => [...operations]
@@ -2922,6 +2934,62 @@ export async function startWorkspace(initialMode) {
   }
 
   let taskActivitySummaries = [];
+  let showingArchived = false;
+  let taskListRevision = 0;
+  const archiveToggles = shell.querySelectorAll("[data-archive-toggle]");
+  const pendingArchives = new Set();
+
+  function showTaskArchive(archived) {
+    if (showingArchived === archived) return;
+    showingArchived = archived;
+    shell.querySelector("[data-recent-label]").hidden = archived;
+    shell.querySelector(".rail-archive-back").hidden = !archived;
+    shell.querySelector("[data-mobile-task-title]").textContent = archived ? "归档任务" : "最近任务";
+    for (const toggle of archiveToggles) {
+      const label = toggle.querySelector("span");
+      if (label) label.textContent = archived ? "返回最近任务" : "归档任务";
+    }
+    renderLoadedTasks(taskActivitySummaries);
+    taskLists.forEach(list => { list.scrollTop = 0; });
+  }
+
+  for (const toggle of archiveToggles) {
+    toggle.addEventListener("click", () => {
+      showTaskArchive(!showingArchived);
+      if (toggle.closest(".mobile-task-drawer")) return;
+      const target = showingArchived ? ".rail-archive-back" : "#rail-task-list [data-task-id]";
+      (shell.querySelector(target) || shell.querySelector("[data-account-menu-toggle]"))?.focus({ preventScroll: true });
+    });
+  }
+
+  async function toggleTaskArchive(task) {
+    const taskId = task.task_id;
+    const archived = task.archived !== true;
+    if (pendingArchives.has(taskId)) return;
+    if (archived && (submittingTasks.has(taskId) || task.active_operations?.length)) {
+      showWorkspaceStatus("请等待任务运行结束后再归档。", true);
+      return;
+    }
+    pendingArchives.add(taskId);
+    try {
+      const { task: saved } = await request(`/api/tasks/${encodeURIComponent(taskId)}/archive`, {
+        method: "POST", body: safeJson({ archived }),
+      });
+      if (saved?.task_id !== taskId || saved.archived !== archived) throw new Error("任务列表未更新，请重试。");
+      // Only move the list entry. Leave open drafts, module frames and report ownership intact.
+      ++taskListRevision;
+      taskActivitySummaries = taskActivitySummaries.map(item => item.task_id === taskId ? { ...item, archived } : item);
+      if (currentTask?.task_id === taskId) currentTask.archived = archived;
+      if (showingArchived && !taskActivitySummaries.some(item => item.archived)) showTaskArchive(false);
+      else renderLoadedTasks(taskActivitySummaries);
+      showWorkspaceStatus(archived ? "已移至归档任务。" : "已恢复到最近任务。", false, 2500);
+    } catch (error) {
+      showWorkspaceStatus(error.message, true);
+    } finally {
+      pendingArchives.delete(taskId);
+    }
+  }
+
   let selectingTaskId = "";
   // UI acknowledgement belongs to this submission, not to whichever task is open later.
   const submittingTasks = new Map();
@@ -2956,7 +3024,9 @@ export async function startWorkspace(initialMode) {
   }
 
   async function loadTasks() {
+    const revision = ++taskListRevision;
     const { tasks } = await request("/api/tasks?view=summary");
+    if (revision !== taskListRevision) return taskActivitySummaries;
     taskActivitySummaries = tasks;
     renderLoadedTasks(tasks);
     // A run can finish while the task list is in flight.
@@ -2980,11 +3050,12 @@ export async function startWorkspace(initialMode) {
         loadTaskActivity().catch(() => {});
       }, 900);
     }
-    const visibleTasks = tasks.map(task => ({ ...task, local_activity: submittingTasks.has(task.task_id) ? "running" : "" }));
+    const visibleTasks = tasks.filter(task => (task.archived === true) === showingArchived)
+      .map(task => ({ ...task, local_activity: submittingTasks.has(task.task_id) ? "running" : "" }));
     const selectedTaskId = selectingTaskId || currentTask?.task_id;
-    const listSnapshot = JSON.stringify(visibleTasks.map(task => [
+    const listSnapshot = JSON.stringify([showingArchived, visibleTasks.map(task => [
       task.task_id, task.subject, task.pinned === true, task.updated_at || task.created_at, task.local_activity, task.active_operations?.map(operation => operation.state),
-    ]));
+    ])]);
     taskLists.forEach((taskList) => {
       // Polling an unchanged task must not replace focused buttons or close its menu.
       if (taskListSnapshots.get(taskList) === listSnapshot) {
@@ -2994,6 +3065,7 @@ export async function startWorkspace(initialMode) {
         return;
       }
       taskListSnapshots.set(taskList, listSnapshot);
+      taskList.dataset.archived = String(showingArchived);
       renderTaskList(
         taskList,
         visibleTasks,
@@ -3003,7 +3075,7 @@ export async function startWorkspace(initialMode) {
             if (taskList.matches("[data-mobile-task-list]")) document.querySelector("[data-task-history-close]")?.click();
           })
           .catch((error) => showWorkspaceStatus(error.message, true)),
-        { onPin: toggleTaskPinned, onRename: openTaskRenameDialog, onDelete: openTaskDeleteDialog },
+        { onPin: toggleTaskPinned, onRename: openTaskRenameDialog, onArchive: toggleTaskArchive, onDelete: openTaskDeleteDialog },
       );
     });
     return tasks;
@@ -3943,6 +4015,7 @@ export async function startWorkspace(initialMode) {
     }
   });
   document.querySelector("[data-new-task]").addEventListener("click", () => {
+    showTaskArchive(false);
     // Repeated clicks on the blank composer are idempotent, including while
     // its first submission is acquiring a task identity.
     if (!currentTask && !selectingTaskId) { input.focus(); return; }
@@ -4025,6 +4098,7 @@ export async function startWorkspace(initialMode) {
       if (!currentTask) {
         ++taskInteractionRevision;
         const task = await createTask();
+        showTaskArchive(false);
         migrateTransient("new", task.task_id);
         submissionFeedback.move(task.task_id);
         const selected = await selectTask(task.task_id);
@@ -4284,6 +4358,7 @@ export async function startWorkspace(initialMode) {
     if (!canRestoreStartup()) return;
     const requested = taskIdFromLocation();
     if (requested) {
+      if (taskActivitySummaries.some(task => task.task_id === requested && task.archived)) showTaskArchive(true);
       await selectTask(requested, false, {
         restoreStartup: true,
         taskRead: requested === startupTaskId ? startupTaskRead : null,
