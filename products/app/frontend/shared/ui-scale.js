@@ -1,6 +1,10 @@
 const SCALE_STEPS = Object.freeze([0.8, 0.9, 1, 1.1, 1.25, 1.4]);
 const STORAGE_KEY = "optionhelper.ui-scale";
 const root = document.documentElement;
+// The workspace already scales the entire embedded settings viewport.
+// A second zoom on its document can clip the WebKit drawing surface.
+const workspaceScale = window.frameElement?.closest(".workspace-settings-dialog")
+  ? window.parent.OptionHelperUIScale : null;
 
 let currentScale = 1;
 let resizeFrame = 0;
@@ -63,7 +67,7 @@ function applyScale(value, {persist = false, announce = true} = {}) {
   root.dataset.uiScalePercent = String(Math.round(scale * 100));
   syncNativeTitlebarClearance(scale);
 
-  if (nativeShell()) root.style.removeProperty("zoom");
+  if (workspaceScale || nativeShell()) root.style.removeProperty("zoom");
   else {
     root.style.zoom = String(scale);
     if (persist) persistBrowserScale(scale);
@@ -92,6 +96,7 @@ function postNativeScale(scale) {
 function setScale(value) {
   const scale = supportedScale(value);
   if (scale === null) return currentScale;
+  if (workspaceScale) return workspaceScale.set(scale);
   if (postNativeScale(scale)) return scale;
   return applyScale(scale, {persist: true});
 }
@@ -102,8 +107,16 @@ function stepScale(direction) {
   return setScale(SCALE_STEPS[next]);
 }
 
-const initialScale = supportedScale(root.dataset.uiScale) ?? storedScale() ?? 1;
+const initialScale = workspaceScale?.current() ?? supportedScale(root.dataset.uiScale) ?? storedScale() ?? 1;
 applyScale(initialScale, {announce: false});
+
+if (workspaceScale) {
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent || event.origin !== location.origin) return;
+    if (event.data?.type !== "optionhelper.ui-scale") return;
+    applyScale(workspaceScale.current(), {announce: false});
+  });
+}
 
 window.OptionHelperUIScale = Object.freeze({
   steps: SCALE_STEPS,
