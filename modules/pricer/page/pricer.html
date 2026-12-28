@@ -180,7 +180,7 @@
         .operation-progress__track.is-determinate .operation-progress__bar { transition: none; }
       }
 
-      @media (max-width: 1180px) {
+      @container (max-width: 640px) {
         .valuation-slip,
         .market-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .slip-cell:nth-child(4n),
@@ -197,25 +197,22 @@
         .fair-solution__cell:nth-last-child(-n+2) { border-bottom: 0; }
       }
 
-      @media (max-width: 560px) {
+      @container (max-width: 340px) {
+        .valuation-slip,
+        .market-strip,
         .fair-solution,
         .fair-qualification { grid-template-columns: minmax(0, 1fr); }
-        .fair-solution__cell { border-right: 0; border-bottom: 1px solid var(--rule-soft) !important; }
-        .fair-solution__cell:last-child { border-bottom: 0 !important; }
+        :is(.slip-cell, .market-item, .fair-solution__cell):nth-child(n) { border-right: 0; border-bottom: 1px solid var(--rule-soft); }
+        :is(.slip-cell, .market-item, .fair-solution__cell):last-child { border-bottom: 0; }
+      }
+
+      @media (max-width: 560px) {
         .pricing-app .canvas-panel { grid-template-rows: auto auto minmax(0, 1fr); }
         .pricing-app .canvas-toolbar { align-items: flex-start; flex-wrap: wrap; gap: 8px; height: auto !important; min-height: 50px; padding-block: 8px; }
         .canvas-operation { width: 100%; align-items: flex-start; flex-direction: column; gap: 6px; }
         .operation-progress { width: 100%; grid-template-columns: minmax(0, 1fr) auto; }
         .operation-progress__track { width: 100%; }
         .canvas-toolbar-actions { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
-        html[data-optionhelper-app-hosted="true"] .workbench { display: block !important; height: auto !important; }
-        html[data-optionhelper-app-hosted="true"] .workbench > .library-panel,
-        html[data-optionhelper-app-hosted="true"] .workbench > .canvas-panel,
-        html[data-optionhelper-app-hosted="true"] .workbench > .inspector-panel {
-          width: 100%;
-          grid-column: auto !important;
-          grid-row: auto !important;
-        }
       }
 
       .canvas-panel > .compute-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; height:auto!important; min-height:50px; padding-block:8px; }
