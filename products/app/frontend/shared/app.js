@@ -57,7 +57,7 @@ export function openWorkspaceSettings(section = "", trigger = document.activeEle
   dialog.setAttribute("aria-label", "设置中心");
   const frame = document.createElement("iframe");
   frame.title = "设置中心";
-  frame.hidden = true;
+  frame.inert = true;
   const loading = document.createElement("div");
   loading.className = "workspace-settings-dialog__loading";
   loading.tabIndex = -1;
@@ -81,7 +81,7 @@ export function openWorkspaceSettings(section = "", trigger = document.activeEle
   const fail = () => {
     window.clearTimeout(loadTimeout);
     loadFailed = true;
-    frame.hidden = true;
+    frame.inert = true;
     loading.hidden = false;
     dismiss.hidden = false;
     status.textContent = "设置未能加载";
@@ -91,7 +91,7 @@ export function openWorkspaceSettings(section = "", trigger = document.activeEle
     window.clearTimeout(loadTimeout);
     const retryHadFocus = document.activeElement === retry;
     loadFailed = false;
-    frame.hidden = true;
+    frame.inert = true;
     loading.hidden = false;
     dismiss.hidden = false;
     status.textContent = "正在加载设置…";
@@ -102,10 +102,10 @@ export function openWorkspaceSettings(section = "", trigger = document.activeEle
     frame.src = url.href;
   };
   const reveal = () => {
-    if (loadFailed || !frame.hidden) return;
+    if (loadFailed || !frame.inert) return;
     const focusTarget = document.activeElement;
     window.clearTimeout(loadTimeout);
-    frame.hidden = false;
+    frame.inert = false;
     loading.hidden = true;
     dismiss.hidden = true;
     if (focusTarget === dismiss) {
@@ -450,6 +450,19 @@ export function enhanceSelects(root = document) {
   });
   if (doc.documentElement.dataset.choiceOutsideReady !== "true") {
     doc.documentElement.dataset.choiceOutsideReady = "true";
+    // Popovers are anchored in viewport coordinates. Recompute them after
+    // the workspace reflows or the embedded settings page changes scale.
+    const view = doc.defaultView;
+    let placementFrame = 0;
+    const updatePlacement = () => {
+      if (placementFrame) return;
+      placementFrame = view.requestAnimationFrame(() => {
+        placementFrame = 0;
+        doc.querySelectorAll('[data-choice-root][data-open="true"]').forEach(positionChoiceMenu);
+      });
+    };
+    view?.addEventListener("resize", updatePlacement);
+    view?.visualViewport?.addEventListener("resize", updatePlacement);
     doc.addEventListener("pointerdown", (event) => {
       doc.querySelectorAll('[data-choice-root][data-open="true"]').forEach((choice) => {
         if (!choice.contains(event.target)) setChoiceOpen(choice, false);
@@ -1251,6 +1264,7 @@ export function renderTaskList(target, tasks, activeTaskId, onSelect, actions = 
     const titleText = doc.createElement("span");
     titleText.className = "task-item__text";
     titleText.textContent = String(task.subject || "新建研究任务");
+    titleText.title = titleText.textContent;
     taskTitle.append(activityDot, titleText);
     if (task.pinned === true) {
       const pin = doc.createElement("span");
