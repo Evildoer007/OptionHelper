@@ -1014,16 +1014,7 @@ export async function startWorkspace(initialMode) {
     window.cancelAnimationFrame(composerClearanceFrame);
     composerClearanceFrame = window.requestAnimationFrame(() => {
       composerClearanceFrame = 0;
-      const desktop = window.matchMedia("(min-width: 701px)").matches;
-      if (currentMode === "desk" && desktop) {
-        const panelBounds = assistantPanel.getBoundingClientRect();
-        const formBounds = form.getBoundingClientRect();
-        if (formBounds.height > 0) {
-          assistantPanel.style.setProperty("--desk-composer-clearance",
-            `${Math.max(0, Math.ceil(panelBounds.bottom - formBounds.top + 12))}px`);
-        }
-      } else assistantPanel.style.removeProperty("--desk-composer-clearance");
-      const usesFloatingComposer = currentMode === "chat" && desktop;
+      const usesFloatingComposer = currentMode === "chat" && assistantDesktopQuery.matches;
       if (!usesFloatingComposer) {
         workArea.style.removeProperty("--chat-composer-clearance");
         return;
@@ -2555,7 +2546,7 @@ export async function startWorkspace(initialMode) {
     assistant.classList.toggle("is-open", visibleInDesk);
     assistantToggle.setAttribute("aria-expanded", String(visibleInDesk));
     assistantAvatar.setActive(currentMode === "desk" && !visibleInDesk);
-    const hiddenInDesk = currentMode === "desk" && assistantDesktopQuery.matches && !assistantOpen;
+    const hiddenInDesk = currentMode === "desk" && !assistantOpen;
     assistantPanel.setAttribute("aria-hidden", String(hiddenInDesk));
     assistantPanel.inert = hiddenInDesk;
     if (revealed) stream.scrollTop = Number(readTransient().deskScrollTop) || 0;
