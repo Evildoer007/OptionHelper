@@ -2904,6 +2904,7 @@ html.workspace-overlay-open body { overflow: hidden; }
 .conversation-scroll-stage {
   position: relative;
   display: grid;
+  grid-row: 2;
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
@@ -2916,7 +2917,7 @@ html.workspace-overlay-open body { overflow: hidden; }
 .chat-surface--empty { grid-template-rows: 0 minmax(0, 1fr); }
 
 .chat-surface .message-stream { flex: 1; min-height: 0; }
-.chat-surface--empty .message-stream { align-content: center; }
+.chat-surface--empty .message-stream { align-content: safe center; }
 .desk-surface .desk-module-tabs { min-height: 0; }
 .desk-surface .work-stage { min-height: 0; }
 
@@ -2982,7 +2983,9 @@ html.workspace-overlay-open body { overflow: hidden; }
 .assistant-panel__transcript { display: none; }
 .workspace-shell.workspace-shell--desk[data-mode="chat"] .assistant-panel { display: contents; }
 
-@media (min-width: 701px) {
+/* The assistant floats above the Desk at every width. A dock in a short
+   window can consume the entire height of the embedded module. */
+@media screen {
   .workspace-shell.workspace-shell--desk[data-mode="desk"] .assistant-region {
     position: fixed;
     z-index: 30;
@@ -3001,8 +3004,10 @@ html.workspace-overlay-open body { overflow: hidden; }
     transition: right .38s cubic-bezier(.16, 1, .3, 1);
   }
 
-  .workspace-shell.workspace-shell--desk[data-mode="desk"][data-report-open="true"] .assistant-region {
-    right: calc(var(--report-width) + max(18px, env(safe-area-inset-right, 0px)));
+  @media (min-width: 1221px) {
+    .workspace-shell.workspace-shell--desk[data-mode="desk"][data-report-open="true"] .assistant-region {
+      right: calc(var(--report-width) + max(18px, env(safe-area-inset-right, 0px)));
+    }
   }
 
   .workspace-shell.workspace-shell--desk[data-mode="desk"] .assistant-toggle {
@@ -3035,7 +3040,7 @@ html.workspace-overlay-open body { overflow: hidden; }
     top: auto;
     bottom: 0;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
     box-sizing: border-box;
     width: min(560px, calc(100vw - 36px));
     height: min(600px, calc(100dvh - 90px));
@@ -3192,7 +3197,7 @@ html.workspace-overlay-open body { overflow: hidden; }
   .workspace-shell.workspace-shell--desk[data-mode="desk"] .assistant-panel__transcript .conversation-start__note { display: none; }
 
   .workspace-shell.workspace-shell--desk[data-mode="desk"] .assistant-panel > .desk-command-dock__body {
-    grid-row: 2;
+    grid-row: 3;
     grid-column: 1;
     align-self: end;
     z-index: 2;
@@ -3220,9 +3225,9 @@ html.workspace-overlay-open body { overflow: hidden; }
   }
   .workspace-shell.workspace-shell--desk[data-mode="desk"] .assistant-panel .composer textarea { width: 100%; min-height: 40px; max-height: 84px; font-size: 12.5px; line-height: 1.5; overflow-y: auto; }
   .workspace-shell.workspace-shell--desk[data-mode="desk"] .assistant-panel .composer-actions {
+    container: assistant-actions / inline-size;
     width: 100%;
     min-width: 0;
-    flex-wrap: nowrap;
     gap: 8px;
     justify-content: space-between;
   }
@@ -3232,7 +3237,10 @@ html.workspace-overlay-open body { overflow: hidden; }
   }
   .workspace-shell.workspace-shell--desk[data-mode="desk"] .assistant-panel .composer-actions__trailing {
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 1 1 0;
+  }
+  @container assistant-actions (max-width: 380px) {
+    .composer-actions__leading { width: 100%; }
   }
   .workspace-shell.workspace-shell--desk[data-mode="desk"] .assistant-panel .model-picker {
     min-width: 0;
@@ -3329,9 +3337,12 @@ html.workspace-overlay-open body { overflow: hidden; }
     background: var(--surface);
   }
 
-  .workspace-shell--desk .workspace-rail {
-    box-sizing: border-box;
-    block-size: 210px;
+  .workspace-shell.workspace-shell--desk[data-workspace-shell] {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
   }
 
   .workspace-brand {
@@ -3410,8 +3421,8 @@ html.workspace-overlay-open body { overflow: hidden; }
   .module-head { display: block; }
   .prototype-badge { display: inline-block; margin-top: 12px; }
   .workspace-shell--desk .work-area {
-    grid-template-rows: 68px minmax(0, 1fr) auto;
-    height: calc(100dvh - 210px);
+    flex: 1 1 0;
+    height: auto;
     min-height: 0;
   }
   .workspace-shell--desk .workbench-head { padding: 0 var(--space-4); }
