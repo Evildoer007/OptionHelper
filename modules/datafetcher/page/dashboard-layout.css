@@ -59,21 +59,24 @@ html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="colu
 /* Reflow the panels instead of hiding them behind toolbar switches. */
 @media(max-width:920px) {
  html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] {
-  grid-template-columns:minmax(180px, 1fr) minmax(280px, 2fr)!important;
-  grid-template-rows:max-content minmax(360px, 1fr)!important;
+  grid-template-columns:minmax(0,1fr) clamp(240px,37%,320px)!important;
+  grid-template-rows:clamp(132px,36vh,174px) minmax(260px,1fr)!important;
   overflow:auto!important;
  }
- html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .library-panel { grid-column:1!important; }
- html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .inspector-panel { grid-column:2!important; }
- html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .canvas-panel { grid-column:1 / -1!important; grid-row:2!important; min-height:360px!important; }
- html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > :is(.library-panel,.inspector-panel) { height:auto; max-height:none!important; overflow:visible; border-bottom:1px solid var(--rule); }
+ html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .library-panel { grid-column:1!important; border-bottom:1px solid var(--rule); }
+ html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .inspector-panel { grid-column:2!important; grid-row:1 / -1!important; }
+ html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .canvas-panel { grid-column:1!important; grid-row:2!important; }
 }
-@media(max-width:640px) {
+@media(max-width:500px) {
  html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] {
+  height:calc(100vh - var(--oh-assistant-clearance))!important;
   grid-template-columns:minmax(0,1fr)!important;
   grid-template-rows:max-content max-content minmax(360px,1fr)!important;
  }
+ html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > :is(.library-panel,.inspector-panel) {
+  height:auto; overscroll-behavior:auto; border-bottom:1px solid var(--rule);
+ }
  html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .inspector-panel { grid-column:1!important; grid-row:1!important; border-left:0; }
- html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .library-panel { grid-column:1!important; grid-row:2!important; border-right:0; }
+ html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .library-panel { grid-column:1!important; grid-row:2!important; border-right:0; max-height:200px!important; }
  html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] > .canvas-panel { grid-row:3!important; }
 }
