@@ -68,6 +68,7 @@ html[data-optionhelper-app-hosted="true"] {
   --font: var(--font-sans);
   --mono: var(--font-sans);
   --oh-module-toolbar-height: 56px;
+  --oh-assistant-clearance: 76px;
   --oh-module-toolbar-control-height: 32px;
   --oh-type-panel-title: 700 18px/1.28 var(--font);
   --oh-type-result-title: 700 22px/1.28 var(--font);
@@ -316,6 +317,7 @@ html[data-optionhelper-app-hosted="true"] :is(
 ) {
   min-width: 0;
   min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
   border: 0 !important;
   background: var(--paper) !important;
@@ -361,8 +363,25 @@ html[data-optionhelper-app-hosted="true"] :is(.inspector-panel, .settings-panel)
   border-left: 1px solid var(--rule) !important;
 }
 
-html[data-optionhelper-app-hosted="true"] :is(.inspector-panel, .settings-panel) {
-  padding-bottom: 88px !important;
+/* Keep the assistant outside the scrolling form, including at mid-scroll.
+ * The final grid cell continues the panel background behind the button. */
+html[data-optionhelper-app-hosted="true"] .workbench::after {
+  content: "";
+  grid-column: 5;
+  grid-row: 1;
+  align-self: end;
+  height: var(--oh-assistant-clearance);
+  border-left: 1px solid var(--rule);
+  background: var(--panel);
+  pointer-events: none;
+}
+
+@media (min-width: 501px) {
+  html[data-optionhelper-app-hosted="true"] .workbench > :is(.inspector-panel, .settings-panel) {
+    height: auto !important;
+    min-height: 0;
+    margin-bottom: var(--oh-assistant-clearance);
+  }
 }
 
 /* Fixed observation schedules are customer-facing product rules, not editable
@@ -1031,14 +1050,17 @@ html[data-optionhelper-app-hosted="true"] :is(
   background: var(--paper) !important;
 }
 
-/* The Desk status/action row belongs to the host, not each module's
- * standalone grid or button padding. Keep normal states on one baseline;
- * scroll commands horizontally instead of letting them stretch the row. */
+/* Measure the available canvas, including after dragging the side panels. */
+html[data-optionhelper-app-hosted="true"] .canvas-panel:has(.canvas-toolbar-primary) {
+  container: desk-canvas / inline-size;
+}
+
 html[data-optionhelper-app-hosted="true"] :is(
   .canvas-panel > .canvas-toolbar,
   .selection-panel > .section-head
 ) {
   box-sizing: border-box;
+  min-width: 0;
   display: flex;
   align-items: center !important;
   justify-content: space-between;
@@ -1088,6 +1110,24 @@ html[data-optionhelper-app-hosted="true"] :is(
   gap: 8px;
   overflow-x: auto;
   overflow-y: hidden;
+}
+
+@container desk-canvas (max-width: 430px) {
+  html[data-optionhelper-app-hosted="true"] .canvas-panel > .canvas-toolbar:has(.canvas-toolbar-primary) {
+    height: auto !important;
+    flex-wrap: wrap !important;
+    gap: 6px;
+    padding: 8px 12px !important;
+  }
+  html[data-optionhelper-app-hosted="true"] .canvas-toolbar:has(.canvas-toolbar-primary) .button {
+    padding-inline: 6px;
+  }
+  html[data-optionhelper-app-hosted="true"] .canvas-panel > .canvas-toolbar > .canvas-toolbar-actions {
+    max-width: 100%;
+    flex-wrap: wrap !important;
+    gap: 4px;
+    margin-left: auto;
+  }
 }
 
 html[data-optionhelper-app-hosted="true"] :is(
@@ -1406,26 +1446,41 @@ html[data-optionhelper-app-hosted="true"] .settings-panel .choice > input[type="
   html[data-optionhelper-app-hosted="true"] body { overflow: hidden; }
   html[data-optionhelper-app-hosted="true"] .app-shell { width:100%; min-width:0 !important; height:100vh !important; }
   html[data-optionhelper-app-hosted="true"] .workbench {
-    display:grid !important; height:100vh !important; min-height:0; overflow:hidden;
+    display:grid !important; height:100vh !important; min-height:0; overflow:auto;
     grid-template-columns:minmax(0,1fr) minmax(240px,38%) !important;
-    grid-template-rows:auto minmax(0,1fr) !important;
+    grid-template-rows:clamp(132px,35vh,170px) minmax(260px,1fr) !important;
   }
   html[data-optionhelper-app-hosted="true"] .workbench > :nth-child(1) {
-    grid-column:1 / -1 !important; grid-row:1 !important;
-    max-height:170px; border-right:0 !important; border-bottom:1px solid var(--rule) !important;
+    grid-column:1 !important; grid-row:1 !important;
+    max-height:none; border-right:0 !important; border-bottom:1px solid var(--rule) !important;
   }
   html[data-optionhelper-app-hosted="true"] .workbench > :nth-child(3) { grid-column:1 !important; grid-row:2 !important; min-height:0 !important; }
-  html[data-optionhelper-app-hosted="true"] .workbench > :nth-child(5) { grid-column:2 !important; grid-row:2 !important; min-height:0; overflow:auto; }
+  html[data-optionhelper-app-hosted="true"] .workbench > :nth-child(5) { grid-column:2 !important; grid-row:1 / -1 !important; min-height:0; overflow:auto; }
+  html[data-optionhelper-app-hosted="true"] .workbench::after { grid-column:2; grid-row:2; position:sticky; bottom:0; }
   html[data-optionhelper-app-hosted="true"] .panel-resizer { display:none !important; }
 }
 
-@media (max-width: 620px) {
-  html[data-optionhelper-app-hosted="true"] body { overflow:auto; }
-  html[data-optionhelper-app-hosted="true"] .app-shell { height:auto !important; }
+/* In a short window the left column can scroll past the source selector.
+ * Keep the form pinned to the visible area above the assistant. */
+@media (min-width: 501px) and (max-width: 920px) {
+  html[data-optionhelper-app-hosted="true"] .workbench > :is(.inspector-panel, .settings-panel) {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: calc(100vh - var(--oh-assistant-clearance)) !important;
+  }
+}
+
+@media (max-width: 500px) {
   html[data-optionhelper-app-hosted="true"] .workbench {
-    height:auto !important; min-height:100vh; overflow:visible;
+    --oh-assistant-clearance: 68px;
+    height:calc(100vh - var(--oh-assistant-clearance)) !important;
     grid-template-columns:minmax(0,1fr) !important;
-    grid-template-rows:auto auto minmax(320px,auto) !important;
+    grid-template-rows:150px clamp(240px,75vh,340px) minmax(360px,1fr) !important;
+  }
+  html[data-optionhelper-app-hosted="true"] .workbench::after { content:none; }
+  html[data-optionhelper-app-hosted="true"] .workbench :is(.library-panel, .source-panel, .inspector-panel, .inspector-scroll, .settings-panel, .canvas-viewport) {
+    overscroll-behavior-y:auto;
   }
   html[data-optionhelper-app-hosted="true"] .workbench > :nth-child(1) { max-height:150px; }
   html[data-optionhelper-app-hosted="true"] .workbench > :nth-child(5) {
@@ -1435,8 +1490,7 @@ html[data-optionhelper-app-hosted="true"] .settings-panel .choice > input[type="
   html[data-optionhelper-app-hosted="true"] .workbench > :nth-child(3) {
     grid-column:1 !important; grid-row:3 !important; min-height:320px !important;
   }
-  html[data-optionhelper-app-hosted="true"] .inspector-panel[data-run-layout="true"] { height:340px; }
-  html[data-optionhelper-app-hosted="true"] .canvas-viewport { min-height:260px; }
+  html[data-optionhelper-app-hosted="true"] .inspector-panel[data-run-layout="true"] { height:100%; }
 }
 
 
