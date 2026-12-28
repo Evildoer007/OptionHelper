@@ -70,8 +70,8 @@
   .user-guide { width: calc(100vw - 16px); height: calc(100dvh - 16px); }
   .user-guide__layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .user-guide__sidebar { padding: 12px 18px; border-right: 0; border-bottom: 1px solid var(--color-rule, #ddd); }
-  .user-guide nav { display: flex; overflow-x: auto; margin-top: 10px; }
-  .user-guide nav a { flex: 0 0 auto; }
+  .user-guide nav { display: flex; flex-wrap: wrap; max-height: 74px; overflow-y: auto; margin-top: 10px; }
+  .user-guide nav a { flex: none; max-width: 100%; padding: 6px 8px; }
   .user-guide__body { padding: 24px 22px 36px; }
 }
 
