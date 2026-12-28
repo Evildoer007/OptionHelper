@@ -23,7 +23,6 @@
   html[data-optionhelper-app-hosted="true"] .canvas-toolbar { min-height: 44px; height: auto; flex-wrap: wrap; padding: 6px 12px; gap: 6px; }
   html[data-optionhelper-app-hosted="true"] .canvas-toolbar-actions { flex-wrap: wrap; gap: 4px; }
   html[data-optionhelper-app-hosted="true"] #workbench[data-dashboard-layout="columns"] .canvas-panel { grid-template-rows: auto auto minmax(0, 1fr) !important; }
-  .canvas-state { display: none; }
 }
 @container (min-width: 1250px) {
   .dashboard-panel[data-density="expanded"] .dashboard-overview-main {
