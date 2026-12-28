@@ -1,3 +1,6 @@
+/* The settings frame is narrower than the window by the dialog insets. */
+html[data-settings-embedded], html[data-settings-embedded] .setup-page { min-width: 0; }
+
 .setup-page {
   min-height: 100vh;
   overflow: hidden;
@@ -43,6 +46,7 @@
   flex: 0 0 188px;
   width: 188px;
   min-height: 0;
+  overflow-y: auto;
   flex-direction: column;
   gap: 18px;
   padding: 22px 12px 0;
@@ -238,6 +242,36 @@
     border-radius: 0;
   }
   .setup-page .configured-models { flex-basis: 156px; width: 156px; }
+}
+
+@media (max-width: 510px) {
+  .setup-page .setup-layout { flex-direction: column; }
+  .setup-page .configured-models {
+    width: 100%;
+    flex: none;
+    gap: 10px;
+    padding: 16px 12px 10px;
+    border-bottom: 1px solid var(--color-rule);
+  }
+  .setup-page .connection-list.settings-nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .setup-page .settings-nav .connection-item {
+    justify-content: center;
+    height: auto;
+    min-height: 34px;
+    padding: 5px 2px;
+  }
+  .setup-page .settings-nav .connection-item strong { white-space: normal; }
+  .setup-page .settings-nav__icon { display: none; }
+  .setup-page .connection-editor { min-height: 0; }
+  .setup-page .settings-content-header {
+    position: absolute;
+    inset: 0 0 auto auto;
+    height: auto;
+  }
+  .setup-page .settings-options { padding: 0 16px 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
