@@ -3,7 +3,7 @@
   --chart-negative: #ad2940;
 }
 
-.pricing-app .analysis-sheet { container-type: inline-size; }
+.pricing-app .valuation-sheet { container-type: inline-size; }
 
 html[data-theme="dark"] .pricing-app {
   --chart-positive: #91aec1;
@@ -247,13 +247,19 @@ html[data-theme="dark"] .pricing-app {
 
 @container (max-width: 440px) {
   .greek-overview { grid-template-columns: repeat(2, minmax(112px, 1fr)); }
+  .analysis-panel-heading { flex-direction: column; gap: 10px; }
+  .analysis-toolbar { max-width: 100%; justify-content: flex-start; }
+  .analysis-switch { max-width: 100%; flex-wrap: wrap; }
+  .analysis-switch button { flex: 1 1 auto; min-height: 32px; white-space: nowrap; }
 }
 
 @container (max-width: 260px) {
   .greek-overview { grid-template-columns: minmax(112px, 1fr); }
 }
 
-@media (max-width: 560px) {
+@container (max-width: 560px) {
+  .greek-workbench-heading { flex-wrap: wrap; gap: 10px; }
+  .greek-focus { justify-items: start; }
   .risk-domain-summary { grid-template-columns: 1fr; }
   .risk-domain-summary span + span { border-top: 1px solid var(--rule-soft); border-left: 0; }
   .risk-domain-summary span:last-child { grid-column: auto; }
