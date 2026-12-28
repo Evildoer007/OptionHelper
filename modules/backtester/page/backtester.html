@@ -72,7 +72,8 @@
         .chart-figure figcaption span { text-align:left; }
       }
       #yearChart { height:320px; }
-      @media(max-width:1180px) { .summary-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+      @container (max-width:640px) { .summary-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+      @container (max-width:300px) { .summary-grid { grid-template-columns:minmax(0,1fr); } }
       @media(max-width:560px) { .backtest-app .canvas-panel { grid-template-rows:auto auto minmax(0,1fr)!important; }.backtest-app .canvas-toolbar { align-items:flex-start; flex-wrap:wrap; gap:8px; height:auto!important; min-height:50px; padding-block:8px; }.canvas-operation { width:100%; align-items:flex-start; flex-direction:column; gap:6px; }.operation-progress { width:100%; grid-template-columns:minmax(0,1fr) auto; }.operation-progress__track { width:100%; }.canvas-toolbar-actions { width:100%; justify-content:flex-end; flex-wrap:wrap; } }
 
     </style>
