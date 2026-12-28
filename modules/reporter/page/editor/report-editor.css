@@ -56,9 +56,6 @@ html[data-report-editor-open="true"],html[data-report-editor-open="true"] body{o
 .editor-icon-button:hover,.editor-toolbar__commands button:hover,.editor-inspector button:hover,.editor-find-bar button:hover{border-color:var(--color-chart-gray,#9098a0);background:var(--wash,#f1f3f5)}
 .editor-icon-button:focus-visible,.editor-toolbar__commands :focus-visible,.editor-toolbar__actions :focus-visible,.editor-inspector :focus-visible,.editor-find-bar :focus-visible,.editor-exit-dialog :focus-visible{outline:2px solid var(--gold,#b79055);outline-offset:2px}
 
-.editor-command-fold{min-width:0}
-.editor-command-fold>summary{display:none}
-.editor-command-fold:not([open])>.editor-toolbar__commands{display:flex}
 .editor-toolbar__commands{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
 .editor-toolbar__commands button{padding:0 9px}
 .editor-toolbar__commands select{width:auto;min-width:86px;height:30px;padding:0 8px}
@@ -83,7 +80,7 @@ html[data-report-editor-open="true"],html[data-report-editor-open="true"] body{o
 }
 .editor-outline,.editor-inspector{min-height:0;overflow:auto;background:var(--color-surface,#fff)}
 .editor-outline{padding:18px 13px;border-right:1px solid var(--line,#d8dadd)}
-.editor-inspector{padding:18px 15px 28px;border-left:1px solid var(--line,#d8dadd)}
+.editor-inspector{padding:18px 15px 28px;margin-bottom:var(--oh-assistant-clearance,0px);border-left:1px solid var(--line,#d8dadd)}
 .editor-side-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:13px;padding-bottom:10px;border-bottom:1px solid var(--line,#d8dadd)}
 .editor-side-head strong{font-size:13px}
 .editor-side-head span{color:var(--muted,#626a73);font-size:10px}
@@ -136,19 +133,12 @@ html[data-report-editor-open="true"],html[data-report-editor-open="true"] body{o
 .editor-dialog-actions .editor-action{border-color:var(--red,#b21b36);background:var(--red,#b21b36);color:#fff}
 
 @media(max-width:1180px){
-  .report-editor__toolbar{grid-template-columns:minmax(250px,.8fr) minmax(360px,1.2fr)}
-  .editor-toolbar__actions{grid-column:1/-1}
   .report-editor__workspace{grid-template-columns:170px minmax(0,1fr) 220px}
 }
 
 @media(max-width:980px){
-  .report-editor__toolbar{display:flex;align-items:center;flex-wrap:wrap;padding:9px 10px}
-  .editor-toolbar__identity{flex:1 1 300px}
-  .editor-command-fold{order:3;width:100%}
-  .editor-command-fold>summary{display:block;width:max-content;padding:7px 9px;border:1px solid var(--line,#d8dadd);border-radius:6px;color:var(--ink,#20242a);font-size:11px;font-weight:650;list-style:none;cursor:default}
-  .editor-command-fold>summary::-webkit-details-marker{display:none}
-  .editor-command-fold:not([open])>.editor-toolbar__commands{display:none}
-  .editor-command-fold[open]>.editor-toolbar__commands{display:flex;margin-top:8px;padding:9px;border:1px solid var(--line,#d8dadd);background:var(--color-surface,#fff)}
+  .report-editor__toolbar{gap:8px;padding:9px 10px}
+  .editor-toolbar__identity{flex:1 1 360px}
   .editor-toolbar__actions{margin-left:auto}
   .editor-mobile-toggle{display:inline-flex;align-items:center;justify-content:center;padding:0 9px}
   .report-editor__workspace{display:block}
@@ -167,7 +157,6 @@ html[data-report-editor-open="true"],html[data-report-editor-open="true"] body{o
   .editor-toolbar__identity{grid-template-columns:auto minmax(0,1fr);flex-basis:100%}
   .editor-title-field{grid-template-columns:1fr;gap:3px}
   .editor-save-state{grid-column:1/-1}
-  .editor-toolbar__actions{width:100%;justify-content:flex-start;overflow-x:auto;flex-wrap:nowrap;padding-bottom:2px}
   .editor-toolbar__actions button{flex:0 0 auto}
   .editor-canvas{padding-inline:0}
   .editor-paper,.editor-find-bar{width:100%}
@@ -177,22 +166,57 @@ html[data-report-editor-open="true"],html[data-report-editor-open="true"] body{o
   .editor-outline,.editor-inspector{transition:none}
 }
 
-.editor-toolbar__actions{justify-content:flex-end;flex-wrap:wrap}
 .editor-section-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px}
 .editor-section-actions button{padding:6px 8px;border:1px solid var(--line,#ddd);border-radius:5px;background:transparent;color:inherit}
 .editor-source-panel{position:sticky;top:0;z-index:4;padding:16px;background:var(--color-surface,#fff);border:1px solid var(--line,#ddd)}
 .editor-source-panel[hidden]{display:none}
 .editor-source-panel textarea{display:block;width:100%;height:55vh;margin:12px 0;font:12px/1.6 ui-monospace,monospace;resize:vertical}
 
-.editor-command-fold{position:relative;flex:0 0 auto}
+/* Anchor both menus to the toolbar, so wrapped actions never clip them. */
+.editor-command-fold{flex:none}
 .editor-command-fold>summary{display:block;padding:8px 10px;border:1px solid var(--line,#ddd);border-radius:5px;font-size:12px;cursor:default;list-style:none}
+.editor-command-fold>summary::-webkit-details-marker,.editor-export-menu>summary::-webkit-details-marker{display:none}
 .editor-command-fold:not([open])>.editor-toolbar__commands{display:none}
-.editor-command-fold[open]>.editor-toolbar__commands{position:absolute;right:0;top:100%;z-index:8;display:flex;flex-wrap:wrap;width:min(600px,80vw);padding:12px;background:var(--color-surface,#fff);border:1px solid var(--line,#ddd);box-shadow:0 6px 20px #0002}
+.editor-command-fold[open]>.editor-toolbar__commands,.editor-export-menu[open]>div{
+  position:absolute;
+  top:100%;
+  right:10px;
+  z-index:8;
+  box-sizing:border-box;
+  max-height:calc(100dvh - 100% - 10px);
+  overflow:auto;
+  overscroll-behavior:contain;
+  background:var(--color-surface,#fff);
+  border:1px solid var(--line,#ddd);
+  border-radius:8px;
+  box-shadow:0 8px 24px #0002;
+}
+.editor-command-fold[open]>.editor-toolbar__commands{width:min(600px,100% - 20px);padding:12px}
+.editor-export-menu[open]>div{display:grid;gap:5px;min-width:130px;padding:8px}
+@media(max-width:700px){
+  .editor-toolbar__identity{flex-basis:100%}
+  .editor-command-fold[open]>.editor-toolbar__commands{left:10px;right:auto}
+  .editor-outline{max-width:calc(100% - var(--oh-assistant-clearance,0px))}
+}
+@media(max-width:360px){
+  .editor-toolbar__actions{gap:4px}
+  .editor-toolbar__actions :is(.editor-mobile-toggle,.editor-action),.editor-toolbar__actions .editor-export-menu>summary{padding-inline:7px}
+}
+@media(max-height:390px){
+  .editor-command-fold[open]>.editor-toolbar__commands{width:min(600px,100% - 20px - var(--oh-assistant-clearance,0px));left:10px;right:auto}
+  .editor-export-menu[open]>div{right:calc(10px + var(--oh-assistant-clearance,0px))}
+}
+@media(max-height:390px) and (max-width:980px){
+  .editor-inspector{
+    margin-bottom:0;
+    right:var(--oh-assistant-clearance,0px);
+    max-width:calc(100% - var(--oh-assistant-clearance,0px));
+    transform:translateX(calc(105% + var(--oh-assistant-clearance,0px)));
+  }
+}
 .editor-action--secondary:hover{color:#fff}
 
-.editor-export-menu{position:relative}
 .editor-export-menu>summary{padding:8px 14px;border:1px solid var(--line,#ddd);border-radius:6px;font-size:12px;list-style:none;cursor:default}
-.editor-export-menu>div{position:absolute;right:0;top:calc(100% + 6px);z-index:9;display:grid;gap:5px;min-width:130px;padding:8px;background:var(--color-surface,#fff);border:1px solid var(--line,#ddd);border-radius:8px;box-shadow:0 8px 24px #0002}
 #editorCombineSections{display:grid;gap:10px;margin:16px 0}
 #editorCombineSections label{display:flex;align-items:center;gap:10px}
 #editorCombineSections input{width:16px;height:16px}
