@@ -1666,7 +1666,12 @@ class AppConversationToolExecutor:
                 if not isinstance(pricer_inputs, Mapping):
                     raise ValidationError("pricer当前输入必须为对象")
                 confirmed = merge_confirmed_constraints(current_inputs.get("confirmed_constraints", {}), ())
-                confirmed.update(merge_confirmed_constraints(pending.get("confirmed_constraints", {}), ()))
+                pending_terms = merge_confirmed_constraints(pending.get("confirmed_constraints", {}), ())
+                if "hv_window" in pending_terms:
+                    confirmed.pop("volatility_override", None)
+                elif "volatility_override" in pending_terms:
+                    confirmed.pop("hv_window", None)
+                confirmed.update(pending_terms)
                 pricing = pricer_inputs.get("pricing_config")
                 if not isinstance(pricing, Mapping):
                     pricing = _pricing_config_for_resolved_contract(product, confirmed)
@@ -2046,11 +2051,9 @@ class AppConversationToolExecutor:
                         frozen = json.loads(store.read_owned_module_run_file(identity, reference, "result.json"))
                         config = frozen.get("input_snapshot", {}).get("pricing_config", {})
                         snapshot = frozen.get("pricing", {}).get("market_snapshot", {})
-                        matching = all(config.get(key) == value for key, value in pricing_assumptions.items())
+                        matching = not _pricing_mismatches(config, snapshot, pricing_assumptions)
                         if paths_changed and config.get("model_method") != "analytical":
                             matching = matching and config.get("path_count") == path_count
-                        if "hv_window" in pricing_assumptions:
-                            matching = matching and snapshot.get("volatility_source") == "historical_volatility"
                         if pinned_asset:
                             matching = matching and snapshot.get("data_ref", {}).get("data_asset_id") == pinned_asset
                     if not matching:
@@ -2285,13 +2288,11 @@ class AppConversationToolExecutor:
                 if pricing_expected and isinstance(pricing_ref, Mapping):
                     frozen = json.loads(self._results.read_owned_module_run_file(identity, pricing_ref, "result.json"))
                     config = frozen.get("input_snapshot", {}).get("pricing_config", {})
-                    mismatches = [key for key, value in pricing_expected.items() if config.get(key) != value]
-                    if "hv_window" in pricing_expected:
-                        snapshot = frozen.get("pricing", {}).get("market_snapshot", {})
-                        if snapshot.get("volatility_source") != "historical_volatility" and "hv_window" not in mismatches:
-                            mismatches.append("hv_window")
+                    snapshot = frozen.get("pricing", {}).get("market_snapshot", {})
+                    mismatches = _pricing_mismatches(config, snapshot, pricing_expected)
                     if mismatches:
                         labels = {"valuation_date": "估值日期", "hv_window": "历史波动率口径", "risk_free_rate": "无风险利率",
+                                  "volatility_override": "指定年化波动率",
                                   "dividend_yield": "股息率", "model_method": "估值方法"}
                         raise ValidationError("已保存估值与请求的" + "、".join(labels.get(key, key) for key in mismatches)
                                               + "不一致，不能用它生成报告。")
@@ -2396,28 +2397,28 @@ class AppConversationToolExecutor:
                 raise ValidationError("product_ids必须是非空且不重复的产品编号数组")
             if requested_candidate_ids is not None:
                 raise ValidationError("product_ids与candidate_ids只能指定一种选择方式")
-        if requested_product_ids is not None and self._tasks is not None:
-            pending = self._tasks.pending_recommendation(identity, task_id) or {}
-            current = pending.get("candidates", [])
+        pending = (self._tasks.pending_recommendation(identity, task_id) or {}) if self._tasks is not None else {}
+        current = pending.get("candidates", [])
+        if requested_product_ids is not None and current:
             matches = [[candidate for candidate in current
                         if candidate.get("product_id") == product_id]
                        for product_id in requested_product_ids]
-            if all(len(group) == 1 and group[0].get("candidate_id") for group in matches):
-                # An explicit product request selects its unique current contract,
-                # not an unrelated historical variant of the same product.
+            # Never fill gaps in the current recommendation with older runs.
+            # A disjoint direct request or explicit saved IDs remain selectable.
+            if any(matches):
+                if not all(len(group) == 1 and group[0].get("candidate_id") for group in matches):
+                    return {"ok": True, "status": "needs_input",
+                            "message": "当前推荐中有产品缺少结果或对应多份合同，请选择要比较的具体合同。"}
                 requested_candidate_ids = [group[0]["candidate_id"] for group in matches]
                 requested_product_ids = None
-        if requested_candidate_ids is None and requested_product_ids is None and self._tasks is not None:
-            pending = self._tasks.pending_recommendation(identity, task_id) or {}
-            current_candidates = sorted(pending.get("candidates", []),
+        if requested_candidate_ids is None and requested_product_ids is None and current:
+            current_candidates = sorted(current,
                 key=lambda item: (not bool(item.get("is_primary")), item.get("rank", 1000000)))
-            if current_candidates:
-                selected = current_candidates if delivery_mode == "comparison" or requested_kind == "quote" else current_candidates[:1]
-                requested_candidate_ids = [item["candidate_id"] for item in selected]
+            selected = current_candidates if delivery_mode == "comparison" or requested_kind == "quote" else current_candidates[:1]
+            requested_candidate_ids = [item["candidate_id"] for item in selected]
         chosen = []
-        if requested_candidate_ids is not None and self._tasks is not None:
-            pending = self._tasks.pending_recommendation(identity, task_id) or {}
-            current_by_id = {candidate["candidate_id"]: candidate for candidate in pending.get("candidates", [])}
+        if requested_candidate_ids is not None and current:
+            current_by_id = {candidate["candidate_id"]: candidate for candidate in current}
             if all(candidate_id in current_by_id for candidate_id in requested_candidate_ids):
                 chosen = [current_by_id[candidate_id] for candidate_id in requested_candidate_ids]
                 self._results.select_research_results(identity, task_id, chosen)
@@ -3179,6 +3180,23 @@ def _persisted_constraints(constraints: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in constraints.items() if key not in {"term_overrides", "product_term_overrides"}}
 
 
+
+
+def _pricing_mismatches(
+    config: Mapping[str, Any], snapshot: Mapping[str, Any], expected: Mapping[str, Any],
+) -> list[str]:
+    """Check both the requested inputs and the volatility actually used for pricing."""
+    mismatches = [key for key, value in expected.items() if config.get(key) != value]
+    if "hv_window" in expected and "hv_window" not in mismatches:
+        if snapshot.get("volatility_source") != "historical_volatility":
+            mismatches.append("hv_window")
+    if "volatility_override" in expected and "volatility_override" not in mismatches:
+        applied = snapshot.get("volatility")
+        rates = list(applied.values()) if isinstance(applied, Mapping) else [applied]
+        if (snapshot.get("volatility_source") != "volatility_override" or not rates
+                or any(rate != expected["volatility_override"] for rate in rates)):
+            mismatches.append("volatility_override")
+    return mismatches
 
 
 def _pricing_config_for_resolved_contract(
