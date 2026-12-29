@@ -1400,8 +1400,18 @@ def _structurer_loop_plan(loop: ProductTraderLoop, output: Mapping[str, Any], *,
         if not isinstance(raw, Mapping):
             raise RecommendationValidationError("Structurer.evaluation_plan必须为对象数组")
         product_id = str(raw.get("product_id", "")).strip()
-        if product_id not in states or product_id in plans:
-            raise RecommendationValidationError("Structurer.evaluation_plan产品无效或重复")
+        if product_id not in states:
+            raise RecommendationValidationError("计算计划包含当前候选以外的产品")
+        previous = plans.get(product_id)
+        if previous is not None:
+            # A model can split one contract's work across several rows.
+            # Combine only disjoint modules, keeping the signed response intact.
+            if previous.get("term_overrides", {}) != raw.get("term_overrides", {}):
+                raise RecommendationValidationError("同一产品的计算计划使用了不同的合同条款")
+            modules = previous["modules"]
+            if not set(modules).isdisjoint(raw["modules"]):
+                raise RecommendationValidationError("同一产品的计算计划重复指定了相同模块")
+            raw = {**previous, "modules": [*modules, *raw["modules"]]}
         plans[product_id] = raw
     if set(plans) != set(states):
         raise RecommendationValidationError("Structurer.evaluation_plan必须覆盖全部当前候选")
