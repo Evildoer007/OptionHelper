@@ -23,6 +23,7 @@ PROPOSAL_FIELDS = frozenset({
 })
 STRUCTURER_PLAN_SCHEMA = {
     "type": "array",
+    "description": "每款产品只列一项，收益分析和估值等多个计算放在同一个modules数组里。",
     "items": {
         "type": "object",
         "required": ["product_id", "modules", "term_overrides"],
@@ -307,6 +308,7 @@ class AgentStepRunner:
         catalog = self.catalog_provider(role, request) if self.catalog_provider else None
         if self.catalog_provider is not None:
             result = _project_catalog_proposals(result, catalog)
+        _validate_request_result(role, request, result, catalog_evidence=catalog)
         if callable(self.term_validator) and isinstance(result, Mapping):
             errors = []
             for collection in ("proposals", "evaluation_plan"):
@@ -322,7 +324,6 @@ class AgentStepRunner:
                         errors.append(str(error))
             if errors:
                 raise _InvalidProductTerms("；".join(dict.fromkeys(errors)))
-        _validate_request_result(role, request, result, catalog_evidence=catalog)
         expected = set(request.get('comparison_subjects', {}))
         if expected and isinstance(result.get('proposals'), list):
             actual = {row['product_id'] for row in result['proposals']}
@@ -368,6 +369,7 @@ class AgentStepRunner:
         reference must not exhaust the only opportunity to fix an independent
         term-schema error that was hidden behind it. Repeated errors stop here.
         """
+        original_request = request
         repaired_categories = set()
         for _ in range(2):
             self._validate_step_receipt(role, port_role, request, step)
@@ -384,7 +386,11 @@ class AgentStepRunner:
                 if repaired_categories and category not in {_UnknownEvidenceReference, _InvalidProductTerms, FinancialFactReferenceError, _MissingComparisonCandidate}:
                     break
                 repaired_categories.add(category)
-                request, step = self._repair_output_once(role, port_role, request, step)
+                attempt = len(repaired_categories)
+                self.audit.append(role.lower(), "invalid_output", agent_role=port_role,
+                                  input_value=request, output_value=None,
+                                  detail={"message": str(error), "repair_attempt": attempt})
+                request, step = self._repair_output_once(port_role, original_request, step, error, attempt)
             else:
                 break
         return request, step
@@ -400,92 +406,93 @@ class AgentStepRunner:
             raise
 
     def _repair_output_once(
-        self, role: str, port_role: str, request: Mapping[str, Any], step: AgentStepResult,
+        self, port_role: str, original_request: Mapping[str, Any], step: AgentStepResult,
+        error: ValueError, attempt: int,
     ) -> tuple[Mapping[str, Any], AgentStepResult]:
-        # Receipt errors are not model-format errors and must never trigger repair.
-        self._validate_step_receipt(role, port_role, request, step)
-        try:
-            self._validate_repairable_result(role, request, step.result)
-        except ValueError as error:
-            original = deepcopy(step.result)
-            # Correct the failing output category without changing receipt or
-            # authority. Final acceptance repeats every strict validation.
-            self.audit.append(role.lower(), "invalid_output", agent_role=port_role,
-                              input_value=request, output_value=None,
-                              detail={"message": str(error), "repair_attempt": 1})
-            request = {**request, "validation_feedback": {
-                "error": str(error), "attempt": 1,
-                "missing_required_fields": _missing_output_fields(original, request.get("required_output", {})),
-                "invalid_result": original,
-                "instruction": "按required_output及output_schema重新返回完整result，补齐必填字段；数组必须为JSON数组。仅修复输出格式，不调用业务工具，不新增候选或修改条款，不编造金融事实。",
-            }}
-            if isinstance(error, _InvalidProductTerms):
-                request["validation_feedback"]["instruction"] = (
-                    "按具体校验错误修正当前候选的条款参数，再返回完整result。只能使用当前产品的登记字段，"
-                    "不能新增或替换产品，不改用户已确认条件，不调用计算工具。若用户允许部分覆盖，可调整未锁定数量以满足预算；"
-                    "不能把改写合同权利金说成取得实际市场报价。无法满足时明确说明，不编造可行性。"
-                )
-            if isinstance(error, _UnknownEvidenceReference):
-                # Include the whole role-visible catalogue: feedback for only the
-                # first invalid proposal leaves later products without repair context.
-                catalog = self.catalog_provider(role, request) if self.catalog_provider else request.get("input", {}).get("evidence", ())
-                request["validation_feedback"]["allowed_product_evidence"] = [
-                    {key: item[key] for key in ('evidence_id', 'product_id', 'source', 'section', 'library_status')
-                     if key in item} for item in (catalog or ())
-                    if isinstance(item, Mapping) and item.get("evidence_id")
-                ]
-                request["validation_feedback"]["instruction"] = (
-                    "逐项检查全部候选，只纠正evidence_ref_ids中的错误编号。只从allowed_product_evidence中该product_id的资料选择，完整复制evidence_id；不能使用计算结果编号。"
-                    "其他字段、候选顺序、条款、数值和正文必须完全保留，不调用业务工具。"
-                )
-            if isinstance(error, _MissingComparisonCandidate):
-                request['validation_feedback']['instruction'] = (
-                    '仅为comparison_subjects中的产品返回完整提案。补齐遗漏项，删除范围之外的候选，保留范围内已有条款。'
-                    '依据proposal_term_context中的登记字段、数量上界与用户授权形成拟议条款，明确其为研究假设。'
-                    '不得放宽预算、编造价格或计算数值；确实缺少条件时在missing_inputs列明，不能伪称已满足预算。')
-            if isinstance(error, FinancialFactReferenceError):
-                if not error.available_facts:
-                    raise
-                request['validation_feedback'].update(
-                    candidate_id=error.candidate_id, invalid_fact_refs=error.invalid_refs,
-                    allowed_financial_facts=error.available_facts,
-                    instruction='仅纠正当前候选的used_fact_refs与对应reason。逐字使用allowed_financial_facts中的有效fact_ref及其事实；'
-                                '不得将payload_ref、产品资料或其他候选引用作为FactRef，不得凭空增加数值。'
-                                '不改变候选、顺序、decision、条款、排名或其他字段，不调用计算工具。')
-            if isinstance(error, _UnknownEvidenceReference):
-                # Freeze every non-reference field in the correction schema.
-                # The original proposal is the correction template, rather
-                # than a generic role sample that invites narrative rewriting.
-                template = deepcopy(original)
-                allowed = request['validation_feedback']['allowed_product_evidence']
-                rows = []
-                for row in template.get('proposals', ()):
-                    references = [item['evidence_id'] for item in allowed
-                                  if item.get('product_id') == row['product_id']]
-                    rows.append({'type': 'object', 'additionalProperties': False,
-                        'required': list(row), 'properties': {
-                            key: {'type': 'array', 'minItems': 1, 'uniqueItems': True,
-                                  'items': {'type': 'string', 'enum': references}}
-                            if key == 'evidence_ref_ids' else {'const': value}
-                            for key, value in row.items()}})
-                request['required_output'] = template
-                request['output_schema'] = {'type': 'object', 'additionalProperties': False,
-                    'required': list(template), 'properties': {
-                        key: {'type': 'array', 'prefixItems': rows,
-                              'minItems': len(rows), 'maxItems': len(rows), 'items': False}
-                        if key == 'proposals' else {'const': value}
-                        for key, value in template.items()}}
-            step = self.port.run_step(port_role, request)
-            if isinstance(error, FinancialFactReferenceError):
-                if _without_financial_reference_text(original, error.candidate_id) != _without_financial_reference_text(step.result, error.candidate_id):
-                    raise ValueError('金融事实引用修复改变了候选或决策，拒绝采用')
-                for field in ('evaluations', 'branch_results'):
-                    for row in step.result.get(field, ()):
-                        if row.get('candidate_id') == error.candidate_id and not row.get('used_fact_refs'):
-                            raise ValueError('金融事实引用修复不得清空证据')
-            if isinstance(error, _UnknownEvidenceReference):
-                if _without_proposal_reference_ids(original) != _without_proposal_reference_ids(step.result):
-                    raise ValueError("证据编号修复改变了候选内容，拒绝采用")
+        original = deepcopy(step.result)
+        # A reference-only schema freezes the terms for that correction
+        # alone. A subsequent correction needs the original role schema.
+        request = {**original_request, "validation_feedback": {
+            "error": str(error), "attempt": attempt,
+            "missing_required_fields": _missing_output_fields(original, original_request.get("required_output", {})),
+            "invalid_result": original,
+            "instruction": "按required_output及output_schema重新返回完整result，补齐必填字段；数组必须为JSON数组。仅修复输出格式，不调用业务工具，不新增候选或修改条款，不编造金融事实。",
+        }}
+        if isinstance(error, _InvalidProductTerms):
+            request["validation_feedback"]["instruction"] = (
+                "按具体校验错误修正当前候选的条款参数，再返回完整result。只能使用当前产品的登记字段，"
+                "不能新增或替换产品，不改用户已确认条件，不调用计算工具。若用户允许部分覆盖，可调整未锁定数量以满足预算；"
+                "不能把改写合同权利金说成取得实际市场报价。无法满足时明确说明，不编造可行性。"
+            )
+        if isinstance(error, _UnknownEvidenceReference):
+            # Include the whole role-visible catalogue: feedback for only the
+            # first invalid proposal leaves later products without repair context.
+            catalog = self.catalog_provider(role, request) if self.catalog_provider else request.get("input", {}).get("evidence", ())
+            request["validation_feedback"]["allowed_product_evidence"] = [
+                {key: item[key] for key in ('evidence_id', 'product_id', 'source', 'section', 'library_status')
+                 if key in item} for item in (catalog or ())
+                if isinstance(item, Mapping) and item.get("evidence_id")
+            ]
+            request["validation_feedback"]["instruction"] = (
+                "逐项检查全部候选，只纠正evidence_ref_ids中的错误编号。只从allowed_product_evidence中该product_id的资料选择，完整复制evidence_id；不能使用计算结果编号。"
+                "其他字段、候选顺序、条款、数值和正文必须完全保留，不调用业务工具。"
+            )
+        if isinstance(error, _MissingComparisonCandidate):
+            request['validation_feedback']['instruction'] = (
+                '仅为comparison_subjects中的产品返回完整提案。补齐遗漏项，删除范围之外的候选，保留范围内已有条款。'
+                '依据proposal_term_context中的登记字段、数量上界与用户授权形成拟议条款，明确其为研究假设。'
+                '不得放宽预算、编造价格或计算数值；确实缺少条件时在missing_inputs列明，不能伪称已满足预算。')
+        if isinstance(error, FinancialFactReferenceError):
+            if not error.available_facts:
+                raise error
+            request['validation_feedback'].update(
+                candidate_id=error.candidate_id, invalid_fact_refs=error.invalid_refs,
+                allowed_financial_facts=error.available_facts,
+                instruction='仅纠正当前候选的used_fact_refs与对应reason。逐字使用allowed_financial_facts中的有效fact_ref及其事实；'
+                            '不得将payload_ref、产品资料或其他候选引用作为FactRef，不得凭空增加数值。'
+                            '不改变候选、顺序、decision、条款、排名或其他字段，不调用计算工具。')
+        if isinstance(error, _UnknownEvidenceReference):
+            # Freeze every non-reference field in the correction schema.
+            # The original proposal is the correction template, rather
+            # than a generic role sample that invites narrative rewriting.
+            template = deepcopy(original)
+            allowed = request['validation_feedback']['allowed_product_evidence']
+            rows = []
+            for row in template.get('proposals', ()):
+                references = [item['evidence_id'] for item in allowed
+                              if item.get('product_id') == row['product_id']]
+                rows.append({'type': 'object', 'additionalProperties': False,
+                    'required': list(row), 'properties': {
+                        key: {'type': 'array', 'minItems': 1, 'uniqueItems': True,
+                              'items': {'type': 'string', 'enum': references}}
+                        if key == 'evidence_ref_ids' else {'const': value}
+                        for key, value in row.items()}})
+            request['required_output'] = template
+            request['output_schema'] = {'type': 'object', 'additionalProperties': False,
+                'required': list(template), 'properties': {
+                    key: {'type': 'array', 'prefixItems': rows,
+                          'minItems': len(rows), 'maxItems': len(rows), 'items': False}
+                    if key == 'proposals' else {'const': value}
+                    for key, value in template.items()}}
+        step = self.port.run_step(port_role, request)
+        if isinstance(error, _InvalidProductTerms):
+            for name in ("proposals", "evaluation_plan"):
+                before = [row["product_id"] for row in original.get(name, ())]
+                rows = step.result.get(name, ()) if isinstance(step.result, Mapping) else None
+                if not isinstance(rows, (list, tuple)) or before != [
+                    row.get("product_id") if isinstance(row, Mapping) else None for row in rows
+                ]:
+                    raise ValueError("条款修复不能更换候选产品或改变顺序")
+        if isinstance(error, FinancialFactReferenceError):
+            if _without_financial_reference_text(original, error.candidate_id) != _without_financial_reference_text(step.result, error.candidate_id):
+                raise ValueError('金融事实引用修复改变了候选或决策，拒绝采用')
+            for field in ('evaluations', 'branch_results'):
+                for row in step.result.get(field, ()):
+                    if row.get('candidate_id') == error.candidate_id and not row.get('used_fact_refs'):
+                        raise ValueError('金融事实引用修复不得清空证据')
+        if isinstance(error, _UnknownEvidenceReference):
+            if _without_proposal_reference_ids(original) != _without_proposal_reference_ids(step.result):
+                raise ValueError("证据编号修复改变了候选内容，拒绝采用")
         return request, step
 
     def run(self, role: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
