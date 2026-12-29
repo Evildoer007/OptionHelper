@@ -234,7 +234,9 @@ Skill与App的版本统一在[packaging/release_contract.py](packaging/release_c
 
 安装包和Skill ZIP名称带版本号，安装后的App名及Skill目录名不带版本号。日常源码修改后也需要重新构建，已有安装物不会自动更新。
 
-常规构建自动将新旧交付物保存在`versions/skill/<版本>/<内容哈希>/`和`versions/app/<版本>/<内容哈希>/`，同版本重新构建也不会覆盖历史文件。正式归档由`packaging/release.py`负责，保存到`versions/<版本号>/`；平台签名需另行配置，同版本已归档的平台产物不可覆盖。其他版本的历史归档无需删除或移动。
+常规构建只在交付目录保留当前候选包，macOS使用`dist/`，Windows使用`result/windows-candidate/`。同版本重建成功后替换原包，发布失败时回滚。App和Skill独立管理版本。切换版本时，仅将被替换的旧版本按内容哈希归档到`versions/app/`或`versions/skill/`。
+
+正式归档由`packaging/release.py`负责，保存到`versions/<版本号>/`。平台签名需另行配置，同版本已归档的平台产物不可覆盖。
 
 请勿直接修改`dist/`、`versions/`或`products/app/capability/`中的生成内容。金融规则修改应从`references/`及对应模块入手，页面修改应在App或模块页面源码中完成。
 
