@@ -15,6 +15,9 @@ result/**
 !result/.gitkeep
 dist/**
 !dist/.gitkeep
+# 同卷原子发布时会短暂出现完整交付包，不能进入Git暂存区
+/.dist-staging-*/
+/.dist-backup-*/
 products/app/capability/**
 !products/app/capability/.gitkeep
 
