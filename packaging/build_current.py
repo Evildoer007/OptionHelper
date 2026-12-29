@@ -184,8 +184,10 @@ def _verify_layout(stage: Path, version: str, platform: str, *, verify_zip_fn) -
         raise CurrentBuildError("dist不得保留裸.app")
 
 
-def archive_deliveries(delivery_root: Path, versions_root: Path) -> list[Path]:
-    """Retain immutable, content-addressed history before replacing downloads."""
+def archive_deliveries(
+    delivery_root: Path, versions_root: Path, *, superseded_by: Path | None = None,
+) -> list[Path]:
+    """Archive outgoing versions only. Explicit snapshots still retain every build."""
     archived = []
     if not delivery_root.is_dir():
         return archived
@@ -196,6 +198,10 @@ def archive_deliveries(delivery_root: Path, versions_root: Path) -> list[Path]:
         app = re.fullmatch(r"OptionHelper-(v[0-9][A-Za-z0-9._-]*)-(?:macOS-arm64\.dmg|Windows-x64\.exe|windows-x86_64(?:\.zip|-Setup\.exe))", artifact.name)
         match = skill or app
         if not match:
+            continue
+        # Delivery names include the product, public version and platform.
+        # A local rebuild of the same candidate only needs the publish rollback.
+        if superseded_by is not None and (superseded_by / artifact.name).is_file():
             continue
         digest = _file_hash(artifact)
         folder = versions_root / ("skill" if skill else "app") / match.group(1) / digest
@@ -311,8 +317,7 @@ def build_current(version: str, platform: str) -> dict[str, Path]:
         delivery_root = ROOT / "dist" if platform == "macos" else ROOT / "result" / "windows-candidate"
         _progress(7, total_steps, "正在原子发布本次候选交付物")
         snapshot.verify_current()
-        archive_deliveries(delivery_root, ROOT / "versions")
-        archive_deliveries(stage, ROOT / "versions")
+        archive_deliveries(delivery_root, ROOT / "versions", superseded_by=stage)
         if platform == "macos":
             _replace_dist(stage)
         else:
