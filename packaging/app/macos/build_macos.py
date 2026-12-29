@@ -22,6 +22,7 @@ import time
 from urllib.request import urlopen
 import uuid
 from typing import Any, Callable
+from xml.parsers.expat import ExpatError
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -242,6 +243,8 @@ def file_hash(path: Path) -> str:
 
 
 def run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
+    # Keep hdiutil warnings on stderr out of the machine-readable plist.
+    structured = "-plist" in command
     try:
         completed = subprocess.run(
             command,
@@ -249,14 +252,14 @@ def run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | No
             env=env,
             text=True,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE if structured else subprocess.STDOUT,
             timeout=EXTERNAL_COMMAND_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired as error:
         output = error.stdout or ""
         raise MacOSBuildError(f"命令超时：{' '.join(command)}\n{output}") from error
     if completed.returncode:
-        raise MacOSBuildError(f"命令失败：{' '.join(command)}\n{completed.stdout}")
+        raise MacOSBuildError(f"命令失败：{' '.join(command)}\n{completed.stdout}{completed.stderr or ''}")
     return completed.stdout
 
 
@@ -517,7 +520,7 @@ def _plist_output(output: str | bytes | None) -> dict[str, Any] | None:
         return None
     try:
         value = plistlib.loads(raw[start:])
-    except (plistlib.InvalidFileException, ValueError):
+    except (plistlib.InvalidFileException, ValueError, ExpatError):
         return None
     return value if isinstance(value, dict) else None
 
