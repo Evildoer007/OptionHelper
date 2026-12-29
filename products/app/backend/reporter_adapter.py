@@ -261,8 +261,18 @@ class _ScopedResultPorts:
     def get_report_source(self, *, tenant_id: str, source_id: str) -> dict[str, Any]:
         if tenant_id != self._principal.tenant_id:
             raise PermissionError("报告来源跨租户访问被拒绝")
-        source = self._results.get_owned_report_source(self._principal, source_id)
-        verified = self._verified_source(source)
+        # Keep the same verified files and saved timestamps as the catalog.
+        # Some legacy manifests have no date of their own.
+        loader = getattr(self._results, "list_owned_report_sources_with_evidence", None)
+        if callable(loader):
+            catalog, evidence = loader(self._principal, source_id=source_id)
+            source = next((item for item in catalog["sources"] if item["source_id"] == source_id), None)
+            if source is None:
+                raise KeyError(source_id)
+        else:
+            source = self._results.get_owned_report_source(self._principal, source_id)
+            evidence = None
+        verified = self._verified_source(source, evidence=evidence)
         if verified is None:
             raise KeyError(source_id)
         return verified
