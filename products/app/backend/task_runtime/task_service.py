@@ -1780,7 +1780,7 @@ def _pending_recommendation(value: dict[str, Any], *, allow_approved: bool = Fal
     if not isinstance(constraints, dict) or set(constraints).difference({
         "underlying", "horizon", "market_view", "max_loss", "principal_fluctuation",
         "output_type", "format", "path_count", "backtest_range", "backtest_config", "valuation_date", "comparison_product_ids",
-        "risk_free_rate", "dividend_yield", "hv_window", "model_method", "market_data_asset_id", *_RECOMMENDATION_PERMISSION_FIELDS, "premium_budget_ratio", "reference_notional", "holding_notional", "premium_budget_amount", "max_loss_amount",
+        "risk_free_rate", "dividend_yield", "volatility_override", "hv_window", "model_method", "market_data_asset_id", *_RECOMMENDATION_PERMISSION_FIELDS, "premium_budget_ratio", "reference_notional", "holding_notional", "premium_budget_amount", "max_loss_amount",
     }):
         raise ValidationError("Recommendation continuation constraints are invalid")
     if "comparison_product_ids" in constraints:
@@ -1803,6 +1803,10 @@ def _pending_recommendation(value: dict[str, Any], *, allow_approved: bool = Fal
         if key in constraints and (type(constraints[key]) not in (int, float)
                                    or not -1 < constraints[key] <= 1):
             raise ValidationError(f"Recommendation {key} must be a finite decimal ratio")
+    if "volatility_override" in constraints:
+        volatility = constraints["volatility_override"]
+        if type(volatility) not in (int, float) or not 0 < volatility < math.inf or "hv_window" in constraints:
+            raise ValidationError("Recommendation requires one positive fixed volatility or a historical window")
     if "hv_window" in constraints and (type(constraints["hv_window"]) is not int
                                        or not 2 <= constraints["hv_window"] <= 2520):
         raise ValidationError("Recommendation hv_window is invalid")
