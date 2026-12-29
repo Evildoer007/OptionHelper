@@ -27,9 +27,10 @@ _VALUATION_DATE_AFTER = re.compile(r"\s*(?:\d{6}\s*\.?\s*(?:SH|SZ)\s*)?(?:的)?\
 _YEAR_AND_HALF = re.compile(r"(?P<number>\d+|[一二三四五六七八九十两]+)\s*年半")
 _LOSS = re.compile(r"(?:最大(?:可承受|可接受)?(?:亏损|损失|回撤)?|最大亏损?|亏损(?:不超过|上限为|控制在|改为)?|回撤(?:不超过|上限为|控制在|改为)?|最大(?:可承受|可接受)?(?:亏损|损失|回撤)?改为)\s*(?P<value>\d+(?:\.\d+)?)\s*[%％]")
 _PATH_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:万|千|[kKwW])?"
+_MONTE_CARLO = r"(?:蒙特卡洛|(?<![a-z0-9_])(?:monte[\s_-]*carlo|mc)(?![a-z_]))"
 _PATH_COUNT = re.compile(
     r"(?:"
-    rf"(?:mc|monte[\s_]*carlo|蒙特卡洛)(?:模拟)?(?:路径(?:数)?|样本数)?\s*(?:为|是|=|：|:)?\s*(?P<mc>{_PATH_NUMBER})(?![\d.,%％])"
+    rf"{_MONTE_CARLO}(?:模拟)?(?:路径(?:数)?|样本数)?\s*(?:为|是|=|：|:)?\s*(?P<mc>{_PATH_NUMBER})(?![\d.,%％])"
     r"|"
     rf"(?P<plain>{_PATH_NUMBER})\s*(?:条|个)?(?:模拟)?路径(?:数)?"
     r"|"
@@ -71,7 +72,7 @@ _TERM_ACTION = r"(?:改|调(?!用|取|研)|设|变|替换)"
 _TERM_REJECTION = rf"(?:不要|不用|无需|不需要|(?<!分)别|拒绝|不接受|不{_TERM_ACTION})"
 _PRODUCT_ID = re.compile(r"\d{1,2}\.\d{1,2}")
 _MARKET_ASSET_ID = re.compile(r"data-[a-zA-Z0-9_-]{1,180}")
-_PRICING_ASSUMPTIONS = ("risk_free_rate", "dividend_yield", "hv_window", "model_method", "valuation_date")
+_PRICING_ASSUMPTIONS = ("risk_free_rate", "dividend_yield", "volatility_override", "hv_window", "model_method", "valuation_date")
 
 
 def normalize_confirmed_constraints(value: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -156,8 +157,11 @@ def normalize_confirmed_constraints(value: Mapping[str, Any] | None) -> dict[str
             number = Decimal(str(value))
             if number.is_finite() and Decimal('-1') < number <= Decimal('1'):
                 result[key] = float(number)
+    volatility = source.get("volatility_override")
     window_days = source.get("hv_window")
-    if type(window_days) is int and 2 <= window_days <= 2520:
+    if type(volatility) in (int, float) and 0 < volatility < float("inf"):
+        result["volatility_override"] = float(volatility)
+    elif type(window_days) is int and 2 <= window_days <= 2520:
         result["hv_window"] = window_days
     if isinstance(source.get("model_method"), str) and source["model_method"] in {"analytical", "monte_carlo"}:
         result["model_method"] = source["model_method"]
@@ -278,8 +282,8 @@ def merge_confirmed_constraints(existing: Mapping[str, Any] | None, messages: Se
     return normalize_confirmed_constraints(result)
 
 
-def _is_asserted_permission(text: str, match: re.Match[str]) -> bool:
-    """A question or hypothetical is not a grant or revocation of permission."""
+def _is_asserted_choice(text: str, match: re.Match[str]) -> bool:
+    """Do not turn a question or hypothetical into a confirmed preference."""
     prefix = text[max(0, match.start()-8):match.start()]
     if re.search(r"(?:是否|能否|可否|如果|假如|若|考虑|建议).{0,2}$", prefix):
         return False
@@ -296,6 +300,11 @@ def _merge_user_constraints(existing: dict[str, Any], extracted: Mapping[str, An
         existing.pop("market_data_asset_id", None)
     if "reference_notional" in extracted and "holding_notional" not in extracted:
         existing.pop("holding_notional", None)
+    # A new volatility instruction replaces the previous source, not just its value.
+    if "hv_window" in extracted:
+        existing.pop("volatility_override", None)
+    elif "volatility_override" in extracted:
+        existing.pop("hv_window", None)
     value = dict(extracted)
     if "max_loss" in value and "max_loss_amount" not in value:
         existing.pop("max_loss_amount", None)
@@ -411,6 +420,41 @@ def _message(value: object) -> tuple[str, str, str]:
     return "user", str(value or "").strip(), ""
 
 
+def _volatility_assumption(text: str) -> dict[str, int | float]:
+    """Resolve an explicit annual rate or a history window, never infer one from the other."""
+    windows = list(re.finditer(
+        r"(?<!\d)(\d{1,4})\s*(?:(?:个?交易日|日)\s*(?:的)?(?:历史)?波动率"
+        r"|(?:个?交易日的?|个日|日)\s*(?:日)?(?:对数)?收益率(?=[^。；;]{0,24}(?:波动|年化))"
+        r"|(?:个?交易日|日)\s*算(?:历史)?波动率)", text))
+    label = r"(?:年化)?(?:波动率|隐波|volatility_override)"
+    rate = r"(\d+(?:\.\d+)?)\s*[%％]"
+    rates = re.finditer(
+        rf"{label}\s*(?:改为|调整为|设置为|设为|按|取|为|是|=|：|:)?\s*{rate}"
+        rf"|(?:使用|采用|改用|改按|按|用)\s*{rate}\s*的?{label}", text, re.I)
+    choices = [(m, "hv_window", int(m[1])) for m in windows if 2 <= int(m[1]) <= 2520]
+    for match in rates:
+        ratio = float(Decimal(match[1] or match[2]) / 100)
+        if 0 < ratio < float("inf"):
+            choices.append((match, "volatility_override", ratio))
+    choice = {}
+    for match, key, value in sorted(choices, key=lambda item: item[0].start()):
+        prefix = text[max(0, match.start()-16):match.start()]
+        if not _is_asserted_choice(text, match) or re.search(
+            r"(?:不要|不用|不采用|并非|不是|禁止|不按|不使用|不设|不)\s*(?:使用|采用|用|按|固定|指定)?\s*$", prefix
+        ):
+            continue
+        if key == "volatility_override":
+            if re.search(r"(?:\d\s*(?:日|天)|历史|日化|分组|回测)\s*(?:的)?\s*$", prefix):
+                continue
+            # Separate quotes for different assets are not a common scalar.
+            if key in choice and choice[key] != value and not re.search(
+                r"改为|调整为|改用|改按|改成", prefix + match[0]
+            ):
+                return {}
+        choice = {key: value}
+    return choice
+
+
 def _extract_text(text: str) -> dict[str, Any]:
     lowered = text.lower()
     result: dict[str, Any] = {}
@@ -428,25 +472,18 @@ def _extract_text(text: str) -> dict[str, Any]:
             number = Decimal('0' if match['number'] == '零' else match['number'])
             if match['percent'] or number == 0:
                 result[key] = float(number / (100 if match['percent'] else 1))
-    windows = list(re.finditer(
-        r"(?<!\d)(\d{1,4})\s*(?:(?:个?交易日|日)\s*(?:的)?(?:历史)?波动率"
-        r"|(?:个?交易日的?|个日|日)\s*(?:日)?(?:对数)?收益率(?=[^。；;]{0,24}(?:波动|年化))"
-        r"|(?:个?交易日|日)\s*算(?:历史)?波动率)", text))
-    windows = [match for match in windows if not re.search(
-        r"(?:不要|不用|不采用|并非|不是|禁止)\s*$", text[max(0, match.start()-6):match.start()])]
-    if windows:
-        result['hv_window'] = int(windows[-1][1])
+    result.update(_volatility_assumption(text))
     asset_ids = re.findall(r"(?<![\w])(?:market_data_asset_id|data_asset_id)\s*[=＝:：]\s*(data-[a-zA-Z0-9_-]+)", text)
     if asset_ids:
         result["market_data_asset_id"] = asset_ids[-1]
-    methods = list(re.finditer(
-        r'(?:使用|采用|用|做|改为)?\s*(解析(?:模型|法|定价|估值)|(?:蒙特卡洛|monte[\s_]*carlo|mc)(?=\s*(?:=|路径|\d)))'
-        r'|((?:mc|monte[\s_]*carlo|蒙特卡洛)(?:模拟)?(?:路径(?:数)?|样本数)?\s*(?:为|是|=|：|:)?\s*\d+)', text, re.I))
-    methods = [match for match in methods if not re.search(
-        r'(?:不|无需|禁止|不要)\s*$', text[max(0, match.start()-4):match.start()])]
-    if methods:
-        name = methods[-1].group(1) or methods[-1].group(2)
-        result['model_method'] = 'analytical' if name.startswith('解析') else 'monte_carlo'
+    # The method and the number of paths can be specified in separate clauses.
+    for method in re.finditer(rf"解析(?:模型|法|定价|估值)|{_MONTE_CARLO}", text, re.I):
+        if not _is_asserted_choice(text, method):
+            continue
+        if re.search(r"(?:不|无需|禁止|不要|别|不用|不是|不想|不需要|不再)\s*(?:使用|采用|用|做|改为)?\s*$",
+                     text[max(0, method.start() - 16):method.start()]):
+            continue
+        result["model_method"] = "analytical" if method[0].startswith("解析") else "monte_carlo"
     match = _UNDERLYING.search(text.upper())
     if match:
         result["underlying"] = f"{match.group('code')}.{match.group('exchange').upper()}"
@@ -469,8 +506,8 @@ def _extract_text(text: str) -> dict[str, Any]:
         ("allow_margin_call", r"(?:不要|不允许|不接受|不能|无需|不需要|无)(?:任何|额外)?(?:追加保证金|追保)|不(?:再)?追加保证金", r"(?:可以|允许|接受)(?:追加保证金|追保)"),
         ("allow_short_legs", r"(?:不包含|不含|不要|不允许|不接受|禁止)(?:任何)?(?:本金波动(?:、|和|与|及))?(?:收益封顶(?:、|和|与|及))?(?:组合)?卖出腿|只(?:能|接受)?买入(?:保护)?(?:认沽|认购|看跌|看涨|期权)|只买入不卖出", r"(?:可以|允许|接受)(?:本金波动(?:、|和|与|及))?(?:收益封顶(?:、|和|与|及))?(?:包含)?(?:组合)?卖出腿"),
     ):
-        choices = [(m.start(), False) for m in re.finditer(forbidden, text) if _is_asserted_permission(text, m)]
-        choices += [(m.start(), True) for m in re.finditer(permitted, text) if _is_asserted_permission(text, m) and not text[max(0,m.start()-1):m.start()] == "不"]
+        choices = [(m.start(), False) for m in re.finditer(forbidden, text) if _is_asserted_choice(text, m)]
+        choices += [(m.start(), True) for m in re.finditer(permitted, text) if _is_asserted_choice(text, m) and not text[max(0,m.start()-1):m.start()] == "不"]
         if choices:
             result[key] = max(choices)[1]
     for key, expression in (
@@ -479,7 +516,7 @@ def _extract_text(text: str) -> dict[str, Any]:
     ):
         choices = []
         for match in re.finditer(expression, text):
-            if not _is_asserted_permission(text, match):
+            if not _is_asserted_choice(text, match):
                 continue
             prefix = text[max(0, match.start()-4):match.start()]
             choices.append((match.start(), not bool(re.search(r"(?:不要|不用|不能|不|未)\s*$", prefix))))
@@ -738,6 +775,10 @@ def _extract_term_overrides_from_clause(text: str, *, product_id: str | None = N
     if product_id in {"1.1", "1.2", "2.1", "2.2", "2.3", "2.4"}:
         number = r"(\d+(?:\.\d+)?)"
         if product_id.startswith("1."):
+            # A shared spot and strike denote an at-the-money contract. Quoted
+            # index points are not strike levels on the normalized 100 scale.
+            if re.search(r"现价(?:和|与|、)(?:行权价|执行价)(?:均|都|同)?(?:按|取|为|设为)\d+(?:\.\d+)?点", compact):
+                result["K"] = 100.0
             strike = re.search(rf"(?:买入?|行权|行权价){number}(?![\d.%％])", compact)
             strike = strike or re.search(rf"(?<![\d.]){number}(?:点)?行权", compact)
             if strike:
@@ -797,10 +838,11 @@ def _term_override_operations(text: str, *, product_id: str | None = None) -> tu
     last_keys: tuple[str, ...] = ()
     for clause in _clauses(text):
         keys = _mentioned_term_keys(clause)
-        if keys:
-            last_keys = keys
-        elif last_keys and _inherits_term_keys(clause):
+        if not keys and last_keys and _inherits_term_keys(clause):
             keys = last_keys
+        # Omitted subjects refer only to an adjacent term edit. A new topic,
+        # including a pricing instruction, ends the previous term's scope.
+        last_keys = keys
         removals = keys if keys and re.search(r"(?:恢复|改回|还原|使用|用)?默认|取消|删除|移除|清除|不再使用", clause) else ()
         if removals:
             operations.extend(("remove", key) for key in removals)
@@ -819,20 +861,25 @@ def _term_override_operations(text: str, *, product_id: str | None = None) -> tu
     return tuple(operations)
 
 
+_EDIT_PREFIX = r"(?:(?:后来|然后|现在|最后|最终|还是|重新|请|再|就|先|改口|把它|将其)\s*)*"
+_EDIT_VALUE = re.compile(
+    _EDIT_PREFIX + r"(?:改为|改成|调整到|调整为|设为|变为)\s*(\d+(?:\.\d+)?)\s*([%％]?)(?:点)?(?:即可|就行|吧|了)?"
+)
+
+
 def _inherits_term_keys(clause: str) -> bool:
-    return bool(
-        re.search(
-            rf"(?:恢复|改回|还原|使用|用)?默认|(?:取消|删除|移除|清除)|"
-            rf"{_TERM_REJECTION}.{{0,6}}{_TERM_ACTION}|(?:改为|改成|调整到|调整为|设为|变为)\s*\d",
-            clause,
-        )
-    )
+    """Only a subject-free correction can carry the previous contract field."""
+    return bool(_EDIT_VALUE.fullmatch(clause) or re.fullmatch(
+        _EDIT_PREFIX + rf"(?:(?:恢复|改回|还原|使用|用)?默认(?:值)?|取消|删除|移除|清除|"
+        rf"{_TERM_REJECTION}(?:再)?{_TERM_ACTION}(?:动|整|变)?)(?:吧|了)?", clause,
+    ))
 
 
 def _implied_term_override(clause: str, keys: Sequence[str]) -> dict[str, str | float]:
     if len(keys) != 1:
         return {}
-    match = re.search(r"(?:改为|改成|调整到|调整为|设为|变为)\s*(\d+(?:\.\d+)?)\s*([%％]?)", clause)
+    field = re.search(_TERM_FIELD, clause)
+    match = _EDIT_VALUE.fullmatch(clause[field.end():].strip() if field else clause)
     if match is None:
         return {}
     key = str(keys[0])
