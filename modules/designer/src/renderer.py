@@ -44,13 +44,7 @@ _PUBLIC_VALUE_STATUS = {
     "unsupported": "不适用",
 }
 PARAMETER_SOURCES = {"template_default", "user_override", "user_selection", "market_fixing", "schedule_derived"}
-PARAMETER_SOURCE_LABELS = {
-    "template_default": "模板默认",
-    "user_override": "用户覆盖",
-    "user_selection": "用户选择",
-    "market_fixing": "市场定盘",
-    "schedule_derived": "合约日程推导",
-}
+PARAMETER_COLUMNS = (("cn", "条款"), ("symbol", "符号"), ("value", "取值"))
 ASSET_MODES = {"shared", "portable"}
 SURFACE_PAINT_STYLE = (
     '<style id="optionhelper-surface-paint">'
@@ -93,7 +87,10 @@ _EXCLUDED_PUBLIC_PARAMETER_KEYS = frozenset({
     "pricing_methods", "payoff_figure_basis",
 })
 _PUBLIC_PARAMETER_PRESENTATION = {
-    "margin_call": ("追加保证金", ""),
+    "margin_call": ("是否需要追加保证金", ""),
+    "exercise_style": ("行权方式", ""),
+    "observation_price": ("观察价格", ""),
+    "settlement": ("结算方式", ""),
     "H_KI": ("敲入障碍", "H_in"),
     "H_KO": ("敲出障碍", "H_out"),
     "Hc": ("派息障碍", "H_c"),
@@ -155,7 +152,7 @@ def display_text(value: Any, value_format: Any = "number", *, digits: int = 2) -
     """Format public numeric facts while preserving identifiers and formulas.
 
     Values arrive as frozen facts.  The formatter only affects reader-facing
-    number notation: two decimal places at most, grouped thousands and
+    number notation: the selected precision, grouped thousands and
     meaningful percent signs.  Strings are intentionally left unchanged so
     dates, codes, formulas and already public labels are never reinterpreted.
     """
@@ -331,6 +328,21 @@ def _axis_text(value: Any, axis_name: Any = "") -> str:
     return display_text(value)
 
 
+def display_metric(row: Mapping[str, Any]) -> str:
+    """Use compact percentages without hiding small risks or rounding the source."""
+    label = str(row.get("label") or row.get("metric") or "").strip()
+    fmt = str(row.get("value_format") or "number").casefold()
+    value = row.get("value")
+    digits = 2
+    if fmt in {"percent", "percent_points"} and type(value) in (float, int):
+        magnitude = abs(value) * (100 if fmt == "percent" else 1)
+        # Below 0.001% the shared number formatter uses compact scientific notation.
+        if 0.001 <= magnitude < 1:
+            significant = 3 if label.casefold() in _GREEK_KEY or "标准误" in label else 2
+            digits = max(2, significant - 1 - math.floor(math.log10(magnitude)))
+    return display_text(value, fmt, digits=digits)
+
+
 def _cell_text(row: dict[str, Any], key: str) -> str:
     """Format a table cell without treating dates, codes or formulas as numbers."""
 
@@ -342,10 +354,7 @@ def _cell_text(row: dict[str, Any], key: str) -> str:
         return "" if value is None else str(value)
     if key == "value" and isinstance(row.get("value_display"), str):
         return row["value_display"]
-    value_format = row.get(f"{key}_format")
-    if value_format is None and key == "value":
-        value_format = row.get("value_format")
-    rendered = display_text(value, value_format or "number")
+    rendered = display_metric(row) if key == "value" else display_text(value, row.get(f"{key}_format"))
     return rendered + text(row.get(f"{key}_suffix")) if rendered else ""
 
 
@@ -498,11 +507,9 @@ def _rich_prose(value: Any) -> str:
     for internal, public in _PUBLIC_TEXT_REPLACEMENTS.items():
         source = re.sub(rf"\b{re.escape(internal)}\b", public, source)
     source = re.sub(r"(?<![A-Za-z0-9])-(?=\d)", "−", source)
-    source = re.sub(
-        r"(?<![\d.])([+−-]?\d+(?:\.\d+)?)%",
-        lambda match: "0%" if abs(float(match.group(1).replace("−", "-"))) < 0.005 else match.group(0),
-        source,
-    )
+    # Precision belongs to the metric formatter. Only normalize literal zero
+    # here, so small sensitivities and standard errors keep their sign and value.
+    source = re.sub(r"(?<![\d.])[+−-]?0+(?:\.0+)?%", "0%", source)
     if not source:
         return ""
     if _is_formula_expression(source):
@@ -545,7 +552,8 @@ def public_parameter_rows(rows: list[Any]) -> list[dict[str, Any]]:
     visible: list[dict[str, Any]] = []
     for raw in rows:
         row = as_dict(raw)
-        key = text(row.get("en") or row.get("symbol") or row.get("cn")).strip()
+        # Match the identifier before translating any reader-facing values.
+        key = str(row.get("en") or row.get("symbol") or row.get("cn") or "").strip()
         if not row or key in _EXCLUDED_PUBLIC_PARAMETER_KEYS:
             continue
         value = row.get("value")
@@ -555,6 +563,8 @@ def public_parameter_rows(rows: list[Any]) -> list[dict[str, Any]]:
             key,
             (text(row.get("cn")), text(row.get("symbol"))),
         )
+        if label == "内部标准化起点":
+            label = "期初基准（标准化）"
         # Keep declared units and numeric types together until cell rendering.
         declared_percent = row.get("value_format") in {"percent", "percent_points"}
         if not declared_percent:
@@ -661,7 +671,7 @@ def metric_strip(rows: list[Any], *, distinct_notes: bool = False, show_basis: b
     for row in rows:
         item = as_dict(row)
         label = text(item.get("label"))
-        value = display_text(item.get("value"), item.get("value_format"))
+        value = display_metric(item)
         if not label or not value:
             continue
         basis = display_basis(item) if show_basis else ""
@@ -690,7 +700,6 @@ def parameter_table(rows: list[Any], caption: str) -> str:
         item = as_dict(row)
         if not item:
             continue
-        source = text(item.get("source"))
         symbol = text(item.get("symbol"))
         value = _cell_text(item, "value")
         table_rows.append(
@@ -698,21 +707,19 @@ def parameter_table(rows: list[Any], caption: str) -> str:
             f"<td>{esc(item.get('cn'))}</td>"
             f"<td class=\"symbol\">{rich_text(symbol) if symbol else '-'}</td>"
             f"<td>{rich_text(value)}</td>"
-            f"<td>{esc(PARAMETER_SOURCE_LABELS.get(source, source))}</td>"
             "</tr>"
         )
     if not table_rows:
         return ""
-    parameter_columns = [("cn", "条款"), ("symbol", "符号"), ("value", "取值"), ("source", "来源")]
-    density = table_density(parameter_columns, visible_rows)
+    density = table_density(PARAMETER_COLUMNS, visible_rows)
+    head = "".join(f'<th scope="col">{title}</th>' for _, title in PARAMETER_COLUMNS)
     return (
         '<div class="table-wrap table-wrap--parameters">'
         f'<table class="parameter-table table-density-{density}" data-table-density="{density}"><colgroup>'
         '<col class="parameter-table__cn table-col table-col--narrative"><col class="parameter-table__symbol table-col table-col--identifier">'
-        '<col class="parameter-table__value table-col table-col--narrative"><col class="parameter-table__source table-col table-col--narrative"></colgroup>'
+        '<col class="parameter-table__value table-col table-col--narrative"></colgroup>'
         + ("<caption>" + esc(caption) + "</caption>" if caption else "") +
-        '<thead><tr><th scope="col">条款</th><th scope="col">符号</th>'
-        '<th scope="col">取值</th><th scope="col">来源</th></tr></thead>'
+        f'<thead><tr>{head}</tr></thead>'
         f"<tbody>{''.join(table_rows)}</tbody></table></div>"
     )
 
@@ -1409,7 +1416,7 @@ def render_risk(data: dict[str, Any]) -> str:
                         if text(as_dict(data.get(key)).get("status")).lower() == "not_run"]
     limitation_items = _visible_risk_limitations(data)
     if missing_analysis:
-        limitation_items.append("本次未运行" + "、".join(missing_analysis) + "，相关结论尚未验证。")
+        limitation_items.append("本报告未包含" + "、".join(missing_analysis) + "。")
     limitations = item_list(limitation_items)
     limitation_block = f"<h3>数据与方法限制</h3>{limitations}" if limitations else ""
     disclaimer_block = f'<p class="disclaimer">{esc(disclaimer)}</p>' if disclaimer else ""
