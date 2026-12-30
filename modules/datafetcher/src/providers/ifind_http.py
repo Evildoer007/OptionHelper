@@ -12,8 +12,11 @@ adj_close按请求口径提供；不复权时它是close的审计别名。
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import threading
+import time
 from typing import Any, Mapping
 
 import pandas as pd
@@ -125,10 +128,28 @@ def _post(
 ) -> dict[str, Any]:
     if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or timeout_seconds <= 0:
         raise IFindDownloadError("iFind请求超时设置无效")
-    try:
-        response = requests.post(url, headers=dict(headers), json=payload, timeout=timeout_seconds)
-    except requests.RequestException as error:
-        raise IFindDownloadError("iFind HTTPS连接失败", category="unavailable") from error
+    # Bound cold starts. A read timeout on a data query is ambiguous and
+    # replaying it could consume a second quota unit. Only auth can replay it.
+    deadline = time.monotonic() + timeout_seconds
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise IFindDownloadError("iFind请求超时", category="unavailable")
+        read_timeout = min(8, remaining) if url == TOKEN_URL else remaining
+        try:
+            response = requests.post(url, headers=dict(headers), json=payload,
+                                     timeout=(min(5, remaining), read_timeout))
+        except requests.RequestException as error:
+            retryable = isinstance(error, requests.ConnectTimeout) or (
+                url == TOKEN_URL and isinstance(error, (requests.ConnectionError, requests.Timeout))
+                and not isinstance(error, requests.exceptions.SSLError)
+            )
+            if attempt or not retryable:
+                raise IFindDownloadError("iFind HTTPS连接失败", category="unavailable") from error
+        else:
+            if attempt or response.ok or response.status_code not in {502, 503, 504}:
+                break
+        time.sleep(min(0.2, max(0, deadline - time.monotonic())))
     if not response.ok:
         # Provider自由文本只用于边界内分类；对外仅保留状态码与安全结构化错误码。
         detail, provider_code = _error_payload(response)
@@ -408,6 +429,51 @@ class IFindHttpProvider:
 
     name = "ifind_http"
     network = True
+    _token_lock = threading.Lock()
+    _tokens: dict[tuple, tuple[float, str]] = {}
+
+    def _access(self, config, *, force=False, rejected=None):
+        # Resolve on every operation so a revoked host reference cannot use
+        # the in-memory cache. Never cache market data or the refresh secret.
+        refresh = self._refresh_token(config)
+        ref = config.ifind_secret_ref
+        key = None
+        if ref is not None and config.ifind_secret_port is not None:
+            key = (ref.provider, ref.key, ref.revision, hashlib.sha256(refresh.encode()).digest())
+        with self._token_lock:
+            now = time.monotonic()
+            for old, (expiry, _) in tuple(self._tokens.items()):
+                if expiry <= now:
+                    self._tokens.pop(old)
+            cached = self._tokens.get(key)
+            if not force and cached and cached[1] != rejected:
+                return cached[1], True
+            self._tokens.pop(key, None)
+            try:
+                token = get_access_token(refresh, timeout_seconds=config.timeout_seconds)
+            except IFindDownloadError as error:
+                self._raise_access_error(error)
+            if key is not None:
+                if len(self._tokens) >= 8:
+                    self._tokens.pop(next(iter(self._tokens)))
+                self._tokens[key] = (time.monotonic() + 300, token)
+            return token, False
+
+    def _authorized_reader(self, config):
+        token, reused = self._access(config)
+
+        def read(operation, **kwargs):
+            nonlocal token, reused
+            try:
+                return operation(access_token=token, **kwargs)
+            except IFindDownloadError as error:
+                if not reused or error.category != "token_invalid":
+                    raise
+            token, _ = self._access(config, rejected=token)
+            reused = False
+            return operation(access_token=token, **kwargs)
+
+        return read
 
     @staticmethod
     def estimate_quota(request: DataRequest) -> int:
@@ -420,15 +486,11 @@ class IFindHttpProvider:
         return multiplier
 
     def fetch(self, request: DataRequest, config: DataFetcherConfig) -> pd.DataFrame:
-        refresh_token = self._refresh_token(config)
-        try:
-            access_token = get_access_token(refresh_token, timeout_seconds=config.timeout_seconds)
-        except IFindDownloadError as error:
-            self._raise_access_error(error)
+        read = self._authorized_reader(config)
         try:
             frames = [
-                download_history(
-                    access_token=access_token,
+                read(
+                    download_history,
                     code=asset_id,
                     start_date=request.start_date,
                     end_date=request.end_date,
@@ -446,11 +508,7 @@ class IFindHttpProvider:
     def fetch_calendar(self, request: CalendarRequest, config: DataFetcherConfig) -> Mapping[str, tuple[str, ...]]:
         """一次鉴权后按交易所获取日历；不请求或解析任何未来价格。"""
 
-        refresh_token = self._refresh_token(config)
-        try:
-            access_token = get_access_token(refresh_token, timeout_seconds=config.timeout_seconds)
-        except IFindDownloadError as error:
-            self._raise_access_error(error)
+        read = self._authorized_reader(config)
         exchanges = sorted({
             str(china_market_convention(asset_id)["exchange"])
             for asset_id in request.asset_ids
@@ -458,8 +516,8 @@ class IFindHttpProvider:
         try:
             return {
                 exchange: calendar_dates(
-                    calendar_response(
-                        access_token,
+                    read(
+                        calendar_response,
                         exchange=exchange,
                         start_date=request.start_date,
                         end_date=request.end_date,
@@ -475,11 +533,7 @@ class IFindHttpProvider:
     def test_connection(self, config: DataFetcherConfig) -> None:
         """以同一受控凭据边界完成最小鉴权，不请求市场数据。"""
 
-        refresh_token = self._refresh_token(config)
-        try:
-            get_access_token(refresh_token, timeout_seconds=config.timeout_seconds)
-        except IFindDownloadError as error:
-            self._raise_access_error(error)
+        self._access(config, force=True)
 
     @staticmethod
     def _raise_access_error(error: IFindDownloadError) -> None:
