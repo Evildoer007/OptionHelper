@@ -241,6 +241,13 @@ class AgentStepRunner:
                 "不要求未运行计算的FactRef，不启动收益分析、定价或回测；理论判断不得称为已验证报价。"
                 "不得新增产品、修改条款或编造金融数值；rank_adjustment按ranking_contract表达排序意见。"
             )
+        if role in {"Reviewer", "Trader", "Critic", "Selector"}:
+            request["review_basis"] = (
+                "只按本轮仍有效的需求评估。已撤销的观点不构成约束。"
+                "核对买入欧式看涨期权时，先统一计价基准。若参与率为1、行权价和权利金均以期初为基数，"
+                "到期保本点为行权价加权利金。相对期初的保本涨幅以期初价为分母，不得用相对行权价的涨幅替代。"
+                "合约以实际条款为准，信息不足时不得臆测数值或声称已验证。"
+            )
         if role == "Specifier":
             from .constraint_ranking import METRIC_SOURCES, SUPPORTED_OPERATORS
             request["ranking_metrics"] = dict(METRIC_SOURCES)
