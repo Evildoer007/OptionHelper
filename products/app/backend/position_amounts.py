@@ -300,9 +300,42 @@ def amount_fact_rows(view: Mapping, run: Mapping) -> list[dict]:
             continue
         binding = {"position": setting, "source_ref": run["source_ref"], "row": row}
         ref = "fact_" + hashlib.sha256(json.dumps(binding, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        facts.append({"fact_ref": ref, "label": f'{row["label"]}，规模{setting["amount"]}{setting["currency"]}',
+        if run["module"] == "payoffer" and setting["basis"] == "notional" and "payoff_basis" in row:
+            # The verified payoff projection supplies percentage points.
+            # Bind the actual sampled return separately from its currency amount.
+            ratio = float(Decimal(str(row["base_value"])) / 100)
+            ratio_ref = "fact_" + hashlib.sha256((ref + ":return").encode()).hexdigest()
+            facts.append({"fact_ref": ratio_ref, "label": row["label"] + "，采样结算收益率",
+                          "value": ratio, "unit": "percent", "value_encoding": "decimal_ratio",
+                          "module": run["module"]})
+        facts.append({"fact_ref": ref, "label": f'{row["label"]}，金额{setting["currency"]}，规模{setting["amount"]}{setting["currency"]}',
                       "value": number, "decimal_value": row["amount"], "unit": row["unit"], "module": run["module"]})
     return facts
+
+
+def premium_amount_facts(position: Mapping | None, summary: Mapping) -> list[dict]:
+    """Project only proven inception payments, never sampled expiry payoffs."""
+    setting = validate_position(position)
+    if not setting or setting["basis"] != "notional":
+        return []
+    labels = {"initial_premium_cost": "期初权利金支出金额",
+              "initial_premium_cashflow": "期初权利金现金流金额（支出为负）"}
+    rows = []
+    for term in summary.get("contract_term_facts", ()):
+        metric = term.get("metric")
+        if (metric not in labels or term.get("source") != "contract_terms"
+                or term.get("value_encoding") != "decimal_ratio" or not term.get("fact_ref")
+                or term.get("evidence", {}).get("basis") != "uniform_initial_cashflow"):
+            continue
+        amount = _amount(term["value"], setting)
+        if amount is None or not math.isfinite(float(amount)):
+            continue
+        binding = {"position": setting, "term": term["fact_ref"], "run": summary["run_ref"]}
+        digest = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+        rows.append({"fact_ref": "fact_" + digest, "metric": metric + "_amount",
+                     "label": f'{labels[metric]}，规模{setting["amount"]}{setting["currency"]}',
+                     "value": float(amount), "decimal_value": amount, "unit": setting["currency"]})
+    return rows
 
 
 def position_size_facts(setting: Mapping | None) -> list[dict]:
