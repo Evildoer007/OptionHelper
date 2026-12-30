@@ -84,6 +84,7 @@ ICON_DIR = PROJECT_ROOT / "assets" / "icons"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("OPTIONHELPER_PRICER_PORT", "4280"))
 _TEST_ONLY_PRICING_FIELDS = frozenset({"demo_mode", "demo_calendar"})
+_HOST_PRICING_FIELDS = frozenset({"initial_spot", "include_risk_grid"})
 _MONTE_CARLO_ONLY_PRICING_FIELDS = frozenset({"path_count", "random_seed"})
 _IDENTITY_INPUT_FIELDS = (
     {
@@ -339,7 +340,7 @@ class PricerRuntime:
             methods = list(capability.methods) if capability else []
             common_pricing_fields = [
                 name for name in PricingConfig.__dataclass_fields__
-                if name not in _TEST_ONLY_PRICING_FIELDS | _MONTE_CARLO_ONLY_PRICING_FIELDS
+                if name not in _TEST_ONLY_PRICING_FIELDS | _HOST_PRICING_FIELDS | _MONTE_CARLO_ONLY_PRICING_FIELDS
             ]
             pricing_fields_by_method = {
                 method: [
@@ -380,7 +381,7 @@ class PricerRuntime:
             "products": products,
             "config_fields": [
                 name for name in PricingConfig.__dataclass_fields__
-                if name not in _TEST_ONLY_PRICING_FIELDS
+                if name not in _TEST_ONLY_PRICING_FIELDS | _HOST_PRICING_FIELDS
             ],
             "fair_parameter_capability": fair_package,
         }
@@ -461,6 +462,8 @@ class PricerRuntime:
         _require_host_contract(contract, host_context)
         objective = protocol_input.pricing_objective
         if objective is not None and objective.mode == "fair_parameter":
+            if protocol_input.pricing_config.get("initial_spot") is not None:
+                raise PricerWebInputError("公平参数反解须使用已核实的期初价")
             return self._run_fair_parameter(
                 protocol_input,
                 observed_state,
