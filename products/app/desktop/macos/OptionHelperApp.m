@@ -40,6 +40,7 @@ static NSString *OptionHelperSettingsPresentationScript(NSURL *url) {
 }
 
 @interface OptionHelperWindow : NSWindow
+@property(nonatomic) BOOL isReportPreview;
 @end
 
 @implementation OptionHelperWindow
@@ -48,6 +49,10 @@ static NSString *OptionHelperSettingsPresentationScript(NSURL *url) {
     NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
     if (modifiers == NSEventModifierFlagCommand) {
         NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+        if ([key isEqualToString:@"w"] && self.isReportPreview && self.isKeyWindow && !self.attachedSheet) {
+            [self performClose:nil];
+            return YES;
+        }
         SEL action = nil;
         if ([key isEqualToString:@"x"]) action = @selector(cut:);
         else if ([key isEqualToString:@"c"]) action = @selector(copy:);
@@ -149,7 +154,7 @@ typedef NS_ENUM(NSInteger, OptionHelperNativeDownloadKind) {
 @property(nonatomic) BOOL hasPresentedMainWindow;
 @property(nonatomic, strong) NSMutableDictionary<NSUUID *, OptionHelperNativeDialog *> *nativeDialogs;
 @property(nonatomic, strong) NSMapTable<WKDownload *, OptionHelperNativeDownload *> *nativeDownloads;
-@property(nonatomic, strong) NSWindow *reportPreviewWindow;
+@property(nonatomic, strong) OptionHelperWindow *reportPreviewWindow;
 @property(nonatomic, strong) WKWebView *reportPreviewWebView;
 @property(nonatomic) BOOL reportWindowIsEditor;
 @property(nonatomic, strong) NSWindow *settingsWindow;
@@ -216,7 +221,8 @@ typedef NS_ENUM(NSInteger, OptionHelperNativeDownloadKind) {
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
-    return YES;
+    // Only the main window may terminate the task host, via windowWillClose:.
+    return NO;
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
@@ -1245,7 +1251,17 @@ typedef NS_ENUM(NSInteger, OptionHelperNativeDownloadKind) {
 }
 
 - (void)showReportPreview:(NSURLRequest *)request configuration:(WKWebViewConfiguration *)configuration {
-    if (self.reportPreviewWebView == nil || self.reportPreviewWindow == nil) {
+    // Reuse the window geometry, but never expose a previous document while
+    // WebKit is loading a different report or switching into the editor.
+    WKWebView *previous = self.reportPreviewWebView;
+    if (!previous || previous.isLoading || ![previous.URL isEqual:request.URL]) {
+        if (previous) {
+            [self cancelNativeDialogsForWebView:previous];
+            [self cancelNativeDownloadsForWebView:previous];
+            previous.navigationDelegate = nil;
+            previous.UIDelegate = nil;
+            [previous stopLoading];
+        }
         WKWebViewConfiguration *isolatedConfiguration = [[WKWebViewConfiguration alloc] init];
         isolatedConfiguration.websiteDataStore = configuration.websiteDataStore;
         isolatedConfiguration.preferences.javaScriptCanOpenWindowsAutomatically = NO;
@@ -1253,16 +1269,22 @@ typedef NS_ENUM(NSInteger, OptionHelperNativeDownloadKind) {
         self.reportPreviewWebView.navigationDelegate = self;
         self.reportPreviewWebView.UIDelegate = self;
         self.reportPreviewWebView.allowsMagnification = YES;
-        self.reportPreviewWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 980, 760)
+    }
+    if (!self.reportPreviewWindow) {
+        self.reportPreviewWindow = [[OptionHelperWindow alloc] initWithContentRect:NSMakeRect(0, 0, 980, 760)
                                                                styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
                                                                  backing:NSBackingStoreBuffered
                                                                    defer:NO];
         self.reportPreviewWindow.title = @"OptionHelper报告预览";
+        self.reportPreviewWindow.releasedWhenClosed = NO;
         self.reportPreviewWindow.delegate = self;
-        self.reportPreviewWindow.contentView = self.reportPreviewWebView;
         [self.reportPreviewWindow center];
     }
+    if (self.reportPreviewWindow.contentView != self.reportPreviewWebView) {
+        self.reportPreviewWindow.contentView = self.reportPreviewWebView;
+    }
     self.reportWindowIsEditor = [self isAllowedReportEditorURL:request.URL];
+    self.reportPreviewWindow.isReportPreview = !self.reportWindowIsEditor;
     self.reportPreviewWindow.title = self.reportWindowIsEditor ? @"OptionHelper报告编辑" : @"OptionHelper报告预览";
     [self.reportPreviewWebView loadRequest:request];
     [self.reportPreviewWindow makeKeyAndOrderFront:nil];
@@ -1443,8 +1465,8 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable URLs))completionHandler
         return;
     }
     if (self.reportWindowIsEditor && [self isSafeAppURL:url] && [url.path isEqualToString:@"/optchat"]) {
-        [self.reportPreviewWindow orderOut:nil];
         decisionHandler(WKNavigationActionPolicyCancel);
+        [self closeReportPreview];
         return;
     }
     decisionHandler(([url.scheme isEqualToString:@"about"] || [self isAllowedReportArtifactURL:url]
@@ -1561,15 +1583,31 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable URLs))completionHandler
     [self syncWorkspaceTitlebarControlsForURL:self.webView.URL];
 }
 
+- (void)closeReportPreview {
+    NSWindow *preview = self.reportPreviewWindow;
+    WKWebView *view = self.reportPreviewWebView;
+    if (!preview || !view) return;
+    BOOL restoreFocus = preview.isKeyWindow || NSApp.keyWindow == nil;
+    [self cancelNativeDialogsForWebView:view];
+    [self cancelNativeDownloadsForWebView:view];
+    [view stopLoading];
+    [preview orderOut:nil];
+    if (restoreFocus && self.window.isVisible && !self.window.attachedSheet && !self.settingsWindow.isVisible) {
+        [self.window makeKeyAndOrderFront:nil];
+    }
+}
+
+- (void)webViewDidClose:(WKWebView *)webView {
+    if (webView == self.reportPreviewWebView) [self closeReportPreview];
+}
+
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if (sender == self.settingsWindow) {
         [self closeSettingsCenter:nil];
         return NO;
     }
     if (sender == self.reportPreviewWindow) {
-        [self cancelNativeDialogsForWebView:self.reportPreviewWebView];
-        [self cancelNativeDownloadsForWebView:self.reportPreviewWebView];
-        [sender orderOut:nil];
+        [self closeReportPreview];
         return NO;
     }
     if (sender != self.window) return YES;
@@ -1593,6 +1631,10 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable URLs))completionHandler
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
+    if (notification.object == self.reportPreviewWindow) {
+        [self closeReportPreview];
+        return;
+    }
     if (notification.object == self.window) {
         [self cancelNativeDialogsForWebView:nil];
         [self cancelNativeDownloadsForWebView:nil];
