@@ -29,7 +29,7 @@ from .interaction import (
     delivery_preferences_from_text,
     question_covered_by_confirmed_terms,
     merge_confirmed_constraints,
-    named_comparison_product_ids,
+    requested_product_ids,
     requested_candidate_count_from_text,
     requested_comparison_products,
 )
@@ -1069,7 +1069,7 @@ class RecommenderService:
     ) -> tuple[Any, ...]:
         if self.knowledge_port is None:
             raise RecommenderUnavailable("结构推荐需要Knowledger正式端口")
-        named_products = named_comparison_product_ids(case.prompt)
+        named_products = requested_product_ids(case.prompt)
         queries = tuple(dict.fromkeys((*named_products, *(_strings(raw_queries) or _research_queries(case)))))
         evidence = retrieve_evidence(
             self.knowledge_port,
@@ -1084,7 +1084,7 @@ class RecommenderService:
         if named_products:
             verified = {item.product_id for item in evidence}
             if not set(named_products).issubset(verified):
-                raise RecommendationInputRequired("research_scope", "本次指定的结构中有产品资料未能核验，暂时无法完成两者的对比。")
+                raise RecommendationInputRequired("research_scope", "指定产品的资料未能核验，请检查产品名称后重试。" if len(named_products) == 1 else "本次指定的结构中有产品资料未能核验，暂时无法完成两者的对比。")
             evidence = tuple(item for item in evidence if item.product_id in named_products)
         audit.append(
             "evidence", "complete" if evidence else "empty", agent_role=None,
@@ -1511,7 +1511,7 @@ def _research_queries(case: RecommendationCase) -> tuple[str, ...]:
 
 
 def _requested_candidate_count(case: RecommendationCase) -> int:
-    named_products = named_comparison_product_ids(case.prompt)
+    named_products = requested_product_ids(case.prompt)
     if named_products:
         return len(named_products)
     value = case.confirmed_constraints.get("_requested_candidate_count")
@@ -1582,8 +1582,10 @@ def _bind_requested_candidate_count(case: RecommendationCase, count: int) -> Rec
 def _prepare_recommendation_case(case: RecommendationCase) -> RecommendationCase:
     count = _requested_candidate_count(case)
     constraints = merge_confirmed_constraints(case.confirmed_constraints, (case.prompt,))
-    named_products = named_comparison_product_ids(case.prompt)
-    if named_products:
+    named_products = requested_product_ids(case.prompt)
+    if len(named_products) == 1:
+        constraints["_requested_product_id"] = named_products[0]
+    if len(named_products) > 1:
         constraints["comparison_product_ids"] = list(named_products)
     else:
         constraints.pop("comparison_product_ids", None)
