@@ -14,10 +14,15 @@ from .errors import UserActionError, ValidationError
 
 _TEMPLATE = re.compile(r'(?<![A-Za-z])(multireport|multicard|report|card|quote)(?![A-Za-z])', re.I)
 
-_CREATE_DOCUMENT = r'生成|出(?:一份|一版|个|份)?(?=\s*(?:一|完整|详细|研究|对比|专业|HTML|PDF|Word|DOCX|简报|报告|报价))|写(?:一份|个|成|一版)?|撰写|编写|做成|做一(?:份|版)|做个|制作|整理成|交付'
+_COMBINE_DOCUMENT = (
+    r'(?:放[在进入到]|合在|汇总[到成]|合并[到成]|合成|整合成)'
+    r'(?=\s*(?:同一|一|同)份[^，,。；;！？!?\n]{0,32}(?:报告|简报|报价))'
+)
+_CREATE_DOCUMENT = r'生成|出(?:一份|一版|个|份)?(?=\s*(?:一|完整|详细|研究|对比|专业|HTML|PDF|Word|DOCX|简报|报告|报价))|写(?:一份|个|成|一版)?|撰写|编写|做成|做一(?:份|版)|做个|制作|整理成|交付|' + _COMBINE_DOCUMENT
 _DELIVERY_ACTION = _CREATE_DOCUMENT + r'|导出|下载|给我|给一|再给|给(?=\s*(?:完整|详细|研究|对比|专业|HTML|PDF|Word|DOCX|简报|报告|报价))|改成|转成|输出|提供'
 _NEGATED_DELIVERY = re.compile(
-    r'(?:不需要|不必|不要|不用|无需|暂不|先不|不)(?:再|重新)?'
+    r'(?:不需要|不必|不要|不用|无需|暂不|先不|(?<!分)别|不)(?:再|重新)?'
+    r'(?:(?:把|将)[^，,。；;！？!?\n]{0,60}?)?'
     r'(?:(?:计算|定价|估值|回测)(?:、|或|和|及|与|以及))*'
     rf'(?:{_DELIVERY_ACTION}|报告|简报|报价表|报价单|html|pdf|word|docx)', re.I)
 
@@ -82,6 +87,9 @@ def _affirmative_delivery_text(text):
         if action:
             prefix = clause[:action.start()]
             if re.search(r'为什么|为何|怎么|如何|区别|解释|说明', prefix):
+                continue
+            if re.match(_COMBINE_DOCUMENT, clause[action.start():]) and re.search(
+                r'是否|(?:已经|之前已|曾经|原来就|上次已)\s*$', prefix):
                 continue
             if action.group() in {'给我', '给一', '再给'} and re.match(r'\s*(?:解释|说明|介绍)', clause[action.end():]):
                 continue
@@ -181,12 +189,20 @@ def delivery_request(text):
     targets = _requested_document_targets(text, mentions)
     templates = list(dict.fromkeys(target['template'] for target in targets))
     formats = list(dict.fromkeys(target['format'] for target in targets))
+    # “刚才生成的” describes a saved document. Keep imperative generation
+    # verbs outside that modifier, including requests for a new analysis.
+    action_text = re.sub(r'(?:刚才|刚刚|刚|上次|之前|已经|已)生成(?:好|过)?的', '', text)
+    export_only = bool(re.search(r'再给|改成|转成|导出|下载', text)
+                       and not _NEW_DOCUMENT_ACTION.search(action_text)
+                       and not re.search(r'推荐|多智能体|(?:继续|完成|重新).{0,20}(?:研究|分析)', text))
+    # A reference to an entire delivery batch can span a brief and a report.
+    # Explicit template names still constrain the selected documents.
+    batch = (export_only and templates == ['report'] and not _TEMPLATE.search(text)
+             and re.search(r'(?:这些|那些|(?:两|[二三四五六七八九十]|[2-9]\d*|1\d+)份)报告', action_text))
     return {'template': templates[-1], 'templates': templates, 'multiple': len(templates) > 1,
-            'explicit_templates': templates if mentions else [],
+            'explicit_templates': templates if mentions and not batch else [],
             'format': targets[-1]['format'], 'formats': formats, 'deliveries': targets,
-            'export_only': bool(re.search(r'再给|改成|转成|导出|下载', text))
-            and not _NEW_DOCUMENT_ACTION.search(text) and not bool(re.search(
-                r'推荐|多智能体|(?:继续|完成|重新).{0,20}(?:研究|分析)', text))}
+            'export_only': export_only}
 
 
 def delivery_discussion_only(text):
@@ -274,13 +290,15 @@ def requested_analysis_modules(text):
 
 
 
-def existing_results_only(text):
+def existing_results_only(text, *, prior=None):
     """Follow the latest explicit reuse or calculation instruction."""
     text = str(text or '')
+    if prior and prior != text:
+        text = f'{prior}\n{text}'
     reuse = re.compile(
         r'(?:仅|只|直接|就)?(?:需|要)?(?:使用|复用|采用|整理|沿用|用)'
         r'(?:本(?:任务|轮)(?:的)?)?(?:已有|现有|已完成|已计算|刚算过|刚算好|刚才(?:算过|算的)|前面(?:算过|算的))'
-        r'(?:的)?(?:计算|研究|分析)?(?:结果|数据)')
+        r'(?:的)?(?:(?:计算|研究|分析)?(?:结果|数据)|(?:定价|估值|回测|收益分析|Pricer|Payoffer|Backtester)(?:结果)?)', re.I)
     calculation = re.compile(
         r'(?:需要|要|请|重新|继续|补做|补充|再|执行|进行|运行|重跑)'
         r'\s*(?:再|重新|继续)?(?:做|进行|执行|运行)?(?:重算|计算|定价|估值|回测|收益分析)')
@@ -290,7 +308,7 @@ def existing_results_only(text):
             prefix = re.split(r'[，,。；;！？!?\n]|但是|但|而是|改为', text[:match.start()])[-1]
             negated = bool(re.search(
                 r'(?:不要|不用|无需|无须|不必|不需要|不想|不能|别|不)\s*(?:再|直接|仅|只)?\s*$', prefix))
-            if negated and kind == 'calculation' and re.search(r'回测|收益分析$', match[0]):
+            if negated and kind == 'calculation' and not re.search(r'重算|计算|(?:再|重新)(?:估值|定价)', match[0]):
                 continue
             actions.append((match.end(), kind == 'reuse' and not negated
                             or kind == 'calculation' and negated))
@@ -299,16 +317,24 @@ def existing_results_only(text):
     return max(actions, default=(0, False), key=lambda row: row[0])[1]
 
 
+def excluded_report_modules(text):
+    """An instruction not to recalculate does not hide the requested stored evidence."""
+    from runtime.research_policy import blocked_research_modules
+    text = str(text or '')
+    if existing_results_only(text) and re.search(r'已有|现有|已完成|已计算|复用|沿用', text):
+        text = re.sub(r'(?:不需要|不要|不用|无需|不必|别|不)\s*(?:再|重新)?计算(?!胜率|历史|波动率|收益率)', '', text)
+    return blocked_research_modules(text)
+
+
 def required_delivery_modules(text, template, *, has_recommendation=False):
     """Use one coverage policy; explicit prohibitions survive report defaults."""
-    from runtime.research_policy import blocked_research_modules
     explicit = set(requested_analysis_modules(text))
     if template == 'quote':
         explicit.add('pricer')
     draft = _explicit_draft_request(text) or bool(re.search(r'只(?:需|要).{0,8}(?:整理|文字)', str(text)))
     if has_recommendation and template in {'card', 'report', 'multicard', 'multireport'} and not draft:
         explicit.update(('payoffer', 'pricer', 'backtester'))
-    prohibited = blocked_research_modules(text)
+    prohibited = excluded_report_modules(text)
     return tuple(module for module in ('payoffer', 'pricer', 'backtester')
                  if module in explicit and module not in prohibited)
 
