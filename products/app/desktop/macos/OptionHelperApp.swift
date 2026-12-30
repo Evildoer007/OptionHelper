@@ -14,8 +14,15 @@ import WebKit
 }
 
 private final class OptionHelperWindow: NSWindow {
+    var isReportPreview = false
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w",
+           isReportPreview, isKeyWindow, attachedSheet == nil {
+            performClose(nil)
+            return true
+        }
         guard modifiers == .command,
               let key = event.charactersIgnoringModifiers?.lowercased(),
               let action = switch key {
@@ -137,7 +144,7 @@ final class OptionHelperApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     private var nativeDialogs: [UUID: OptionHelperNativeDialog] = [:]
     private var nativeDownloads: [ObjectIdentifier: OptionHelperNativeDownload] = [:]
     private var webView: WKWebView?
-    private var reportPreviewWindow: NSWindow?
+    private var reportPreviewWindow: OptionHelperWindow?
     private var reportPreviewWebView: WKWebView?
     private var reportWindowIsEditor = false
     private var settingsWindow: NSWindow?
@@ -201,7 +208,8 @@ final class OptionHelperApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        // Only the main window may terminate the task host, via windowWillClose.
+        false
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -1221,11 +1229,20 @@ final class OptionHelperApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     private func showReportPreview(_ request: URLRequest, configuration: WKWebViewConfiguration) {
         let preview: WKWebView
-        let previewWindow: NSWindow
-        if let existingView = reportPreviewWebView, let existingWindow = reportPreviewWindow {
+        let previewWindow: OptionHelperWindow
+        // Preserve window geometry without displaying a previous report while
+        // another document or the editor is loading.
+        if let existingView = reportPreviewWebView, !existingView.isLoading,
+           let url = existingView.url, url == request.url {
             preview = existingView
-            previewWindow = existingWindow
         } else {
+            if let previous = reportPreviewWebView {
+                cancelNativeDialogs(for: previous)
+                cancelNativeDownloads(for: previous)
+                previous.navigationDelegate = nil
+                previous.uiDelegate = nil
+                previous.stopLoading()
+            }
             let isolatedConfiguration = WKWebViewConfiguration()
             isolatedConfiguration.websiteDataStore = configuration.websiteDataStore
             isolatedConfiguration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -1233,20 +1250,26 @@ final class OptionHelperApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             preview.navigationDelegate = self
             preview.uiDelegate = self
             preview.allowsMagnification = true
-            previewWindow = NSWindow(
+            reportPreviewWebView = preview
+        }
+        if let existingWindow = reportPreviewWindow {
+            previewWindow = existingWindow
+        } else {
+            previewWindow = OptionHelperWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 980, height: 760),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false
             )
             previewWindow.title = "OptionHelper报告预览"
+            previewWindow.isReleasedWhenClosed = false
             previewWindow.delegate = self
-            previewWindow.contentView = preview
             previewWindow.center()
-            reportPreviewWebView = preview
             reportPreviewWindow = previewWindow
         }
+        if previewWindow.contentView !== preview { previewWindow.contentView = preview }
         reportWindowIsEditor = isAllowedReportEditorURL(request.url)
+        previewWindow.isReportPreview = !reportWindowIsEditor
         previewWindow.title = reportWindowIsEditor ? "OptionHelper报告编辑" : "OptionHelper报告预览"
         preview.load(request)
         previewWindow.makeKeyAndOrderFront(nil)
@@ -1415,8 +1438,8 @@ final class OptionHelperApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             return
         }
         if reportWindowIsEditor, isSafeAppURL(url), url?.path == "/optchat" {
-            reportPreviewWindow?.orderOut(nil)
             decisionHandler(.cancel)
+            closeReportPreview()
             return
         }
         decisionHandler(url?.scheme == "about" || isAllowedReportArtifactURL(url)
@@ -1442,7 +1465,7 @@ final class OptionHelperApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        registerNativeDownload(download, webView: webView, requestURL: download.originalRequest.url)
+        registerNativeDownload(download, webView: webView, requestURL: download.originalRequest?.url)
     }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
@@ -1529,15 +1552,30 @@ final class OptionHelperApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         syncWorkspaceTitlebarControls(for: webView?.url)
     }
 
+    private func closeReportPreview() {
+        guard let preview = reportPreviewWindow, let view = reportPreviewWebView else { return }
+        let restoreFocus = preview.isKeyWindow || NSApp.keyWindow == nil
+        cancelNativeDialogs(for: view)
+        cancelNativeDownloads(for: view)
+        view.stopLoading()
+        preview.orderOut(nil)
+        if restoreFocus, let main = window, main.isVisible, main.attachedSheet == nil,
+           settingsWindow?.isVisible != true {
+            main.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView === reportPreviewWebView { closeReportPreview() }
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === settingsWindow {
             closeSettingsCenter(nil)
             return false
         }
         if sender === reportPreviewWindow {
-            cancelNativeDialogs(for: reportPreviewWebView)
-            cancelNativeDownloads(for: reportPreviewWebView)
-            sender.orderOut(nil)
+            closeReportPreview()
             return false
         }
         guard sender === window else { return true }
@@ -1562,6 +1600,10 @@ final class OptionHelperApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let closing = notification.object as? NSWindow, closing === reportPreviewWindow {
+            closeReportPreview()
+            return
+        }
         if notification.object as? NSWindow === window {
             cancelNativeDialogs()
             cancelNativeDownloads()
