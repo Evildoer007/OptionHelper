@@ -31,6 +31,7 @@ from .renderer import (
     backtest_summary_rows,
     canonical_greeks,
     display_basis,
+    display_metric,
     display_text,
     esc,
     esc_rendered,
@@ -286,7 +287,7 @@ def _card_body(
         terms: list[str] = []
         compact_units = {"年", "人民币", "份合同", "点", "次", "期"}
         for item in (as_dict(value) for value in as_list(payload.get("contract_highlights"))):
-            label, value, note = text(item.get("label")), display_text(item.get("value"), item.get("value_format")), text(item.get("note"))
+            label, value, note = text(item.get("label")), display_metric(item), text(item.get("note"))
             if not label or not value:
                 continue
             if note in compact_units:
@@ -310,7 +311,7 @@ def _card_body(
         rows: list[dict[str, Any]] = []
         if status in {"ready", "partial"}:
             for row in (as_dict(item) for item in as_list(pricing.get("metrics"))[:4]):
-                value = display_text(row.get("value"), row.get("value_format"))
+                value = display_metric(row)
                 if text(row.get("label")) and value:
                     rows.append({"metric": text(row.get("label")), "value": value, "basis": display_basis(row)})
             greeks = {text(row.get("label")): row for row in canonical_greeks(as_list(pricing.get("greeks")))}
@@ -318,7 +319,7 @@ def _card_body(
                 row = greeks.get(label)
                 if row is None:
                     continue
-                value = display_text(row.get("value"), row.get("value_format"))
+                value = display_metric(row)
                 if value:
                     rows.append({"metric": label, "value": value, "basis": display_basis(row)})
         table = _card_data_table(rows)
@@ -340,7 +341,7 @@ def _card_body(
         rows: list[dict[str, Any]] = []
         if status in {"ready", "partial"}:
             for row in backtest_summary_rows(backtest):
-                value = display_text(row.get("value"), row.get("value_format"))
+                value = display_metric(row)
                 if text(row.get("label")) and value:
                     rows.append({"metric": text(row.get("label")), "value": value, "basis": display_basis(row)})
         table = _card_data_table(rows)
