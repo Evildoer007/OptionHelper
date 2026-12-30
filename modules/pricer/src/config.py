@@ -88,8 +88,13 @@ class PricingConfig:
     greek_bumps: dict[str, float] = field(default_factory=lambda: {"spot": 0.01, "volatility": 0.01, "time": 1 / 365, "rate": 0.0001})
     scenarios: list[dict[str, Any]] = field(default_factory=list)
     risk_grid: RiskGridConfig = field(default_factory=RiskGridConfig)
+    initial_spot: float | None = None
+    include_risk_grid: bool = True
 
     def __post_init__(self) -> None:
+        _optional_positive("initial_spot", self.initial_spot)
+        if not isinstance(self.include_risk_grid, bool):
+            raise PricingConfigError("include_risk_grid必须为布尔值")
         if isinstance(self.risk_grid, Mapping):
             object.__setattr__(self, "risk_grid", RiskGridConfig(**dict(self.risk_grid)))
         elif not isinstance(self.risk_grid, RiskGridConfig):
@@ -154,6 +159,10 @@ class PricingConfig:
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
+        if self.initial_spot is None:
+            payload.pop("initial_spot")
+        if self.include_risk_grid:
+            payload.pop("include_risk_grid")
         if self.model_method == "analytical":
             payload.pop("path_count", None)
             payload.pop("random_seed", None)
