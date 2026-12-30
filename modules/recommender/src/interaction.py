@@ -17,7 +17,7 @@ from runtime.knowledger.search import mentioned_product_ids, named_comparison_pr
 
 
 _UNDERLYING = re.compile(r"(?<![A-Za-z0-9])(?P<code>\d{6})\s*\.?\s*(?P<exchange>SH|SZ)(?![A-Za-z0-9])", re.IGNORECASE)
-_HORIZON = re.compile(r"(?<![\d.\-])(?P<number>\d+(?:\.\d+)?|[一二三四五六七八九十两]+)\s*(?P<unit>个?月|年|个?季度|季)")
+_HORIZON = re.compile(r"(?P<number>(?<![\d.\-])\d+(?:\.\d+)?|[一二三四五六七八九十两]+)\s*(?P<unit>个?月|年|个?季度|季)")
 _DATE_MENTION = re.compile(
     r"(?<!\d)(?:(?P<year>\d{4})[-/](?P<month>\d{1,2})[-/](?P<day>\d{1,2})(?!\d)"
     r"|(?:(?P<ch_year>\d{4})年\s*)?(?P<ch_month>\d{1,2})月\s*(?P<ch_day>\d{1,2})\s*(?:日|号))"
@@ -72,7 +72,8 @@ _TERM_ACTION = r"(?:改|调(?!用|取|研)|设|变|替换)"
 _TERM_REJECTION = rf"(?:不要|不用|无需|不需要|(?<!分)别|拒绝|不接受|不{_TERM_ACTION})"
 _PRODUCT_ID = re.compile(r"\d{1,2}\.\d{1,2}")
 _MARKET_ASSET_ID = re.compile(r"data-[a-zA-Z0-9_-]{1,180}")
-_PRICING_ASSUMPTIONS = ("risk_free_rate", "dividend_yield", "volatility_override", "hv_window", "model_method", "valuation_date")
+_PRICING_ASSUMPTIONS = ("risk_free_rate", "dividend_yield", "volatility_override", "hv_window",
+                        "model_method", "valuation_date", "initial_spot", "spot")
 
 
 def normalize_confirmed_constraints(value: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -157,6 +158,10 @@ def normalize_confirmed_constraints(value: Mapping[str, Any] | None) -> dict[str
             number = Decimal(str(value))
             if number.is_finite() and Decimal('-1') < number <= Decimal('1'):
                 result[key] = float(number)
+    for key in ("initial_spot", "spot"):
+        number = source.get(key)
+        if type(number) in (int, float) and 0 < number < float("inf"):
+            result[key] = float(number)
     volatility = source.get("volatility_override")
     window_days = source.get("hv_window")
     if type(volatility) in (int, float) and 0 < volatility < float("inf"):
@@ -241,6 +246,20 @@ def confirmed_pricing_assumptions(constraints: Mapping[str, Any]) -> dict[str, A
     return {key: normalized[key] for key in _PRICING_ASSUMPTIONS if key in normalized}
 
 
+def apply_pricing_assumptions(config: Mapping[str, Any], constraints: Mapping[str, Any]) -> dict[str, Any]:
+    """Use the same confirmed inputs for a direct call and every candidate."""
+    assumptions = confirmed_pricing_assumptions(constraints)
+    pricing = dict(config)
+    pricing.pop("include_risk_grid", None)
+    pricing.pop("initial_spot", None)
+    if "initial_spot" in assumptions:
+        # At inception a generated market close must not override the user's level.
+        pricing.pop("spot", None)
+    if "hv_window" in assumptions:
+        pricing.pop("volatility_override", None)
+    return {**pricing, **assumptions}
+
+
 def requests_ascending_expiry_loss(text: str) -> bool:
     loss = r"(?:(?:到期|合同)(?:结算)?(?:最大(?:亏损|损失)|最多亏(?:多少|损)?)|最大(?:亏损|损失))"
     order = r"从小到大|由小到大|升序|最(?:低|小|少)|更(?:低|小|少)|排(?:个)?序|排一下|为先|优先"
@@ -298,6 +317,13 @@ def _merge_user_constraints(existing: dict[str, Any], extracted: Mapping[str, An
         existing.pop("holding_notional", None)
         existing.pop("reference_notional", None)
         existing.pop("market_data_asset_id", None)
+        existing.pop("initial_spot", None)
+        existing.pop("spot", None)
+    if extracted.get("_use_market_close"):
+        existing.pop("initial_spot", None)
+        existing.pop("spot", None)
+    elif "initial_spot" in extracted:
+        existing.pop("spot", None)
     if "reference_notional" in extracted and "holding_notional" not in extracted:
         existing.pop("holding_notional", None)
     # A new volatility instruction replaces the previous source, not just its value.
@@ -306,6 +332,7 @@ def _merge_user_constraints(existing: dict[str, Any], extracted: Mapping[str, An
     elif "volatility_override" in extracted:
         existing.pop("hv_window", None)
     value = dict(extracted)
+    value.pop("_use_market_close", None)
     if "max_loss" in value and "max_loss_amount" not in value:
         existing.pop("max_loss_amount", None)
     negated_outputs = set(value.pop("_negated_outputs", ()))
@@ -372,7 +399,8 @@ def _view_parts(value: str) -> tuple[str, str]:
 
 def _negates_market_dimension(text: str, terms: Sequence[str]) -> bool:
     lowered = _market_view_text(text)
-    if any(re.search(rf"{_NEGATION}.{{0,8}}{re.escape(term)}", lowered) for term in terms):
+    if any(_market_expression_cancelled(lowered, match)
+           for term in terms for match in re.finditer(re.escape(term), lowered)):
         return True
     return any("波动" in term or "隐波" in term or "iv" in term for term in terms) and bool(
         re.search(rf"{_NEGATION}.{{0,4}}(?:上升|上行|下降|下行)", lowered)
@@ -429,7 +457,7 @@ def _volatility_assumption(text: str) -> dict[str, int | float]:
     label = r"(?:年化)?(?:波动率|隐波|volatility_override)"
     rate = r"(\d+(?:\.\d+)?)\s*[%％]"
     rates = re.finditer(
-        rf"{label}\s*(?:改为|调整为|设置为|设为|按|取|为|是|=|：|:)?\s*{rate}"
+        rf"{label}\s*(?:改为|调整为|设置为|设为|使用|采用|改用|用|按|取|为|是|=|：|:)?\s*{rate}"
         rf"|(?:使用|采用|改用|改按|按|用)\s*{rate}\s*的?{label}", text, re.I)
     choices = [(m, "hv_window", int(m[1])) for m in windows if 2 <= int(m[1]) <= 2520]
     for match in rates:
@@ -455,6 +483,36 @@ def _volatility_assumption(text: str) -> dict[str, int | float]:
     return choice
 
 
+def _spot_assumptions(text: str) -> dict[str, Any]:
+    """Keep quoted index points separate from normalized contract terms."""
+    result = {}
+    initial = r"(?:期初(?:指数|点位|参考价|价格|价)?|初始(?:指数|点位|价格|价))"
+    current = r"(?:现价|估值(?:日)?(?:点位|价格|价)?)"
+    join = r"\s*(?:和|与|及|、)\s*"
+    for match in re.finditer(
+        rf"(?:(?P<both>{initial}{join}{current}|{current}{join}{initial})|"
+        rf"现价{join}(?:行权价|执行价)|(?P<current>{current})|{initial})"
+        r"\s*(?:都|均|同|统一)?\s*(?:指定为?|改回|改用|改为|设定为|设为|调整为|使用|用|按|取|为|是|=|：|:)?\s*"
+        r"(?:(?P<points>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*点(?![差钟])|(?P<close>(?:最近|最新|当日)?收盘价))"
+        r"|(?P<reset>改回|改用|恢复使用)(?:最近|最新|当日)?收盘价", text
+    ):
+        if not _is_asserted_choice(text, match) or re.search(
+            r"(?:不要|不用|不必|不需要|并非|不是|(?<!分)别|不再|不)\s*(?:再|改为|采用|使用|按|用|设|取)?\s*$",
+            text[max(0, match.start()-12):match.start()],
+        ):
+            continue
+        if match["close"] or match["reset"]:
+            result = {"_use_market_close": True}
+            continue
+        points = float(match["points"].replace(",", ""))
+        if points > 0:
+            if not match["current"]:
+                result["initial_spot"] = points
+            if match["both"] or match["current"]:
+                result["spot"] = points
+    return result
+
+
 def _extract_text(text: str) -> dict[str, Any]:
     lowered = text.lower()
     result: dict[str, Any] = {}
@@ -473,6 +531,7 @@ def _extract_text(text: str) -> dict[str, Any]:
             if match['percent'] or number == 0:
                 result[key] = float(number / (100 if match['percent'] else 1))
     result.update(_volatility_assumption(text))
+    result.update(_spot_assumptions(text))
     asset_ids = re.findall(r"(?<![\w])(?:market_data_asset_id|data_asset_id)\s*[=＝:：]\s*(data-[a-zA-Z0-9_-]+)", text)
     if asset_ids:
         result["market_data_asset_id"] = asset_ids[-1]
@@ -635,10 +694,32 @@ def _normalize_path_count(value: object) -> int | None:
     return None
 
 
+def requested_product_ids(prompt: str) -> tuple[str, ...]:
+    """Restrict a research round only for named comparisons or an exclusive product request."""
+    for turn in reversed(prompt.split("补充条件：")):
+        comparison = named_comparison_product_ids(turn)
+        if comparison:
+            return comparison
+        if re.search(r"也可以|或(?:者)?换|其他(?:产品|品种|结构)也|备选(?:方案|产品|结构)", turn):
+            return ()
+        requested = set()
+        for clause in re.split(r"[，,。；;！？!?\n]", turn):
+            exclusive = re.search(r"(?:只|仅|就)(?:想|需|要|需要)?(?:重新)?(?:推荐|保留|研究|核对|做|看|选|要|分析|考虑|定价|计算)", clause)
+            if exclusive and not _is_locally_negated(clause, exclusive.start()):
+                requested.update(mentioned_product_ids(clause[exclusive.end():]))
+        if not requested and re.search(r"不要换(?:品种|产品|结构)|只做这(?:一)?个产品|只要这一款", turn):
+            requested.update(mentioned_product_ids(turn))
+        if requested:
+            return tuple(requested) if len(requested) == 1 else ()
+    return ()
+
+
 def requested_candidate_count_from_text(value: object) -> int | None:
     """Use the last affirmed candidate quantity, excluding periods and leg counts."""
 
     text = str(value or "")
+    if len(requested_product_ids(text)) == 1:
+        return 1
     matches = list(_CANDIDATE_COUNT.finditer(text))
     for match in reversed(matches):
         prefix = text[max(0, match.start() - 8):match.start()]
@@ -770,14 +851,20 @@ def _extract_term_overrides_from_clause(text: str, *, product_id: str | None = N
         if match:
             result[key] = float(match.group(1))
     spot = re.search(r"(?:现价(?:基准)?|初始(?:价格|价))(?:(?:统[一合])|(?:归一(?:化)?到?|标准化为)|按|取|设为|为|成|是|=|：)*(\d+(?:\.\d+)?)\s*点?(?![\d.])", compact)
-    if spot and not compact[spot.end():].startswith(("万", "元", "%", "％")):
+    if spot and not spot[0].endswith("点") and not compact[spot.end():].startswith(("万", "元", "%", "％")):
         result["S0"] = float(spot[1])
+    if product_id in {None, "1.1", "1.2"}:
+        relative_strike = re.search(
+            r"(?:按|取|设为|采用)(?:期初(?:价格|指数|价)?的?)?(\d+(?:\.\d+)?)[%％]的?(?:执行价|行权价)"
+            r"|(?:行权价|执行价)(?:设为|为|按|取)期初(?:价格|指数|价)?的?(\d+(?:\.\d+)?)[%％]", compact)
+        if relative_strike:
+            result["K"] = float(relative_strike[1] or relative_strike[2])
     if product_id in {"1.1", "1.2", "2.1", "2.2", "2.3", "2.4"}:
         number = r"(\d+(?:\.\d+)?)"
         if product_id.startswith("1."):
             # A shared spot and strike denote an at-the-money contract. Quoted
             # index points are not strike levels on the normalized 100 scale.
-            if re.search(r"现价(?:和|与|、)(?:行权价|执行价)(?:均|都|同)?(?:按|取|为|设为)\d+(?:\.\d+)?点", compact):
+            if re.search(r"现价(?:和|与|、)(?:行权价|执行价)(?:均|都|同)?(?:按|取|为|设为)(?:\d+(?:\.\d+)?点|(?:最近|最新|当日)?收盘价)", compact):
                 result["K"] = 100.0
             strike = re.search(rf"(?:买入?|行权|行权价){number}(?![\d.%％])", compact)
             strike = strike or re.search(rf"(?<![\d.]){number}(?:点)?行权", compact)
@@ -785,8 +872,9 @@ def _extract_term_overrides_from_clause(text: str, *, product_id: str | None = N
                 result.setdefault("K", float(strike[1]))
             premium_key = "Pi_0"
         else:
-            long_leg = re.search(rf"买入?(?:相当于(?:期初)?标的价格)?{number}(?:[%％]的行权价|(?![\d.%％]))", compact)
-            short_leg = re.search(rf"卖出?(?:相当于(?:期初)?标的价格)?{number}(?:[%％]的行权价|(?![\d.%％]))", compact)
+            leg = rf"(?:相当于(?:期初)?标的价格|期初)?{number}(?:[%％](?:的行权价|(?=的?看[涨跌]|[、，,]|$))|(?![\d.%％]))"
+            long_leg = re.search(rf"买入?{leg}", compact)
+            short_leg = re.search(rf"卖出?{leg}", compact)
             if long_leg and short_leg:
                 buy, sell = float(long_leg[1]), float(short_leg[1])
                 if (buy < sell) == (product_id in {"2.1", "2.2"}) and buy != sell:
@@ -1071,7 +1159,7 @@ def _normalize_market_view(value: object) -> str | None:
     # A range-bound path and a directional bias can coexist. Keep an explicit
     # conjunction or alternative instead of treating its final word as a revision.
     direction_matches = sorted((match.start(), match.end(), normalized,
-                                _is_locally_negated(text, match.start()))
+                                _market_expression_cancelled(text, match))
                                for normalized, terms in direction_choices
                                for term in terms for match in re.finditer(re.escape(term), text))
     if len(direction_matches) >= 2:
@@ -1103,17 +1191,31 @@ def _normalize_market_view(value: object) -> str | None:
 
 
 def _latest_market_expression(text: str, choices: Sequence[tuple[str, Sequence[str]]]) -> str | None:
-    """返回最后一次观点表达；末次否定会清除同维度的旧观点。"""
+    """撤回一种观点时，不覆盖同一句中已明确表达的另一种观点。"""
 
     matches: list[tuple[int, str, bool]] = []
     for normalized, terms in choices:
         for term in terms:
             for match in re.finditer(re.escape(term), text):
-                matches.append((match.end(), normalized, _is_locally_negated(text, match.start())))
+                matches.append((match.end(), normalized, _market_expression_cancelled(text, match)))
     if not matches:
         return None
-    _, normalized, negated = max(matches, key=lambda item: item[0])
-    return "" if negated else normalized
+    active: dict[str, int] = {}
+    for end, normalized, negated in sorted(matches):
+        if negated:
+            active.pop(normalized, None)
+        else:
+            active[normalized] = end
+    return max(active, key=active.get) if active else ""
+
+
+def _market_expression_cancelled(text: str, match: re.Match[str]) -> bool:
+    prefix = _local_prefix(text, match.start())
+    suffix = text[match.end():]
+    return (_is_locally_negated(text, match.start())
+            or bool(re.search(r"(?:取消|撤销|撤回|放弃|去掉|作废)(?:了|原来|此前|上[一轮次]+|之前|的|对|前面|先前|\s)*$", prefix))
+            or bool(re.match(r"\s*(?:保护|观点|需求|判断|预期|方案|思路|仓位|对冲|方向|的|先|都|就|暂时)*"
+                             r"(?:不用了|不要了|不需要了|不再考虑|先放下|放下|取消|作废|撤回)", suffix)))
 
 
 def _is_locally_negated(text: str, position: int) -> bool:
@@ -1262,6 +1364,7 @@ def _confirmation(text: str) -> bool | None:
 __all__ = (
     "classify_term_change", "extract_confirmed_constraints", "merge_confirmed_constraints", "missing_required_constraints",
     "normalize_confirmed_constraints", "question_for_missing_constraint", "question_for_missing_constraints",
+    "requested_product_ids",
     "requested_candidate_count_from_text",
 )
 
