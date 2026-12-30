@@ -177,6 +177,13 @@ def _public_strings(value: Any) -> list[str]:
     ]
 
 
+def _public_reason(value: Any) -> str:
+    """Keep contractual obligations and leave internal classification rules out of the report."""
+    return _public_text(value).replace(
+        "合同条款不要求追加保证金；该设置与是否包含卖出腿分别判断。", "按合同约定，无需追加保证金。",
+    )
+
+
 def _public_recommendation(value: Any) -> dict[str, Any]:
     """Whitelist only reader-facing recommendation facts for Designer."""
 
@@ -185,7 +192,7 @@ def _public_recommendation(value: Any) -> dict[str, Any]:
     product_name = _public_text(raw.get("product_name"))
     headline = _public_text(raw.get("headline") or product_name)
     structure_name = _public_text(raw.get("structure_name") or product_name)
-    reason = _public_text(raw.get("reason"))
+    reason = _public_reason(raw.get("reason"))
     if reason in _GENERIC_RECOMMENDATION_TEXT or reason in {headline, structure_name, product_name}:
         reason = ""
     result = {
@@ -562,7 +569,7 @@ def build_designer_payload(
         for field in ("reason", "suitable_for", "not_suitable_for"):
             recommendation.pop(field, None)
     elif not _public_text(recommendation.get("reason")):
-        frozen_reason = _public_text(candidate.get("reason"))
+        frozen_reason = _public_reason(candidate.get("reason"))
         if frozen_reason and frozen_reason not in _GENERIC_RECOMMENDATION_TEXT and frozen_reason not in {
             recommendation.get("headline"), recommendation.get("structure_name"), recommendation.get("product_name")
         }:
@@ -571,7 +578,7 @@ def build_designer_payload(
     parameters = normalize_parameter_groups(content.get("parameters", {}))
     if any(row.get("source") == "template_default" for rows in parameters.values() if isinstance(rows, list)
            for row in rows if isinstance(row, Mapping)):
-        public_limitations = [*public_limitations, "未指定的合同条款采用产品模板默认值，属于研究假设，并非实际市场报价。"]
+        public_limitations = [*public_limitations, "未另行约定的条款仅用于测算，实际条款和报价以交易确认为准。"]
     payload = {
         "schema": DESIGNER_PAYLOAD_SCHEMA,
         "meta": meta,
@@ -774,7 +781,7 @@ def build_collection_payload(
         public_title = _public_candidate_title(index, name)
         alternatives.append({
             "title": public_title,
-            "summary": _public_text(candidate.get("reason")),
+            "summary": _public_reason(candidate.get("reason")),
             "tags": _comparison_tags(unit, candidate),
         })
         risk_items.extend(item for item in (content.get("risk", {}) or {}).get("items", []) if isinstance(item, str))
