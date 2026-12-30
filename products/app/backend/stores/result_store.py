@@ -1162,6 +1162,7 @@ def _validated_run_snapshot(value: Mapping[str, Any]) -> dict[str, Any]:
 
 _PRICING_FACTS = (
     ("pv_percent", "PV(%)", "percent"),
+    ("standard_error_percent", "估值标准误", "percent"),
 )
 _GREEK_NAMES = {"delta": "Delta", "gamma": "Gamma", "vega": "Vega", "theta": "Theta", "rho": "Rho"}
 _BACKTEST_FACTS = (
@@ -1191,6 +1192,8 @@ def _result_facts(module: str, result: dict[str, Any], result_hash: str) -> list
                     selected.append((f"fair_parameter.{key}", label, value, unit))
         for key, label, unit in _PRICING_FACTS:
             value = _number(source.get(key))
+            if key == "standard_error_percent" and (value is None or value < 0 or source.get("path_count") in (0, 1)):
+                continue
             if value is not None:
                 selected.append((key, label, value, unit))
         # For long vanilla options and debit verticals at inception, the
@@ -1267,6 +1270,7 @@ def _pricing_calculation_context(result: Mapping[str, Any]) -> dict[str, Any]:
                             "不能笼统说不影响估值；按当前估值日和已实现状态解释本次结果。",
         **{key: market[key] for key in (
             "valuation_date", "effective_valuation_session", "spot", "normalized_spot", "historical_volatility", "hv_window",
+            "spot_input_source", "scenario_reference_prices", "original_reference_prices",
             "volatility", "volatility_source", "risk_free_rate", "dividend_yield", "time_to_maturity",
         ) if key in market},
         "greek_reading": "保留source_unit的原风险因子单位。per_spot是实际市场价格变动一个单位，"
@@ -1331,8 +1335,9 @@ def _contract_premium_facts(contract: ResolvedContract, artifact_manifest_hash: 
         return []
     value = raw / 100.0 if unit == "premium_percent_s0_100" else raw
     cost = -coefficients[0] * raw / 100.0
+    cost_ref = _fact_ref(artifact_manifest_hash, "resolved_contract.initial_premium_cost", cost)
     return [{
-        "fact_ref": _fact_ref(artifact_manifest_hash, "resolved_contract.initial_premium_cost", cost),
+        "fact_ref": cost_ref,
         "metric": "initial_premium_cost", "label": "合同期初权利金支出率", "value": cost,
         "unit": "percent", "value_encoding": "decimal_ratio", "source": "contract_terms",
         "evidence": {"basis": "uniform_initial_cashflow", "cashflow_coefficient": coefficients[0],
@@ -1344,6 +1349,12 @@ def _contract_premium_facts(contract: ResolvedContract, artifact_manifest_hash: 
         "evidence": {"term_key": key, "registered_unit": unit, "raw_value": raw,
                      "basis": "registered_premium_term", "cashflow_time": 0,
                      "cashflow_expressions": sorted(expressions)},
+    }, {
+        "fact_ref": _fact_ref(artifact_manifest_hash, "resolved_contract.initial_premium_cashflow", -cost),
+        "metric": "initial_premium_cashflow", "label": "合同期初权利金现金流率（支出为负）",
+        "value": -cost, "unit": "percent", "value_encoding": "decimal_ratio", "source": "contract_terms",
+        "evidence": {"basis": "uniform_initial_cashflow", "cashflow_time": 0,
+                     "cost_ref": cost_ref, "cashflow_expressions": sorted(expressions)},
     }]
 
 
@@ -1784,6 +1795,13 @@ def _contract_risk_facts(contract: ResolvedContract, artifact_hash: str) -> list
     if contract.product_id in {"1.1", "1.2"}:
         quantity = contract.terms.get("n_C" if contract.product_id == "1.1" else "n_P")
         if type(quantity) in (int, float) and quantity > 0:
+            # A flat settlement branch of a vanilla option attains the
+            # certified lower bound. A conservative bound alone is insufficient.
+            if bound is not None and any(
+                branch["slope"] == 0 and branch["constant"] / contract.terms["S0"] == -bound["value"]
+                for branch in bound["branches"]
+            ):
+                add("minimum_contract_return", "期权到期不行权时的合同净收益率", -bound["value"], dict(bound))
             add("long_only_legs", "仅含买入期权腿", 1, {"product_id": contract.product_id,
                 "rule_revision": contract.identity["rule_revision"], "quantity": quantity}, "indicator")
     elif contract.product_id == "2.1":
