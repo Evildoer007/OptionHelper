@@ -156,7 +156,9 @@ def build_candidates(
     seen_products: set[str] = set()
     accepted_rows: list[tuple[tuple[int, int, int], dict[str, Any], tuple[EvidenceRef, ...]]] = []
     rejected: list[Mapping[str, Any]] = []
-    requested_products = set((confirmed_constraints or {}).get("comparison_product_ids", ()))
+    constraints = confirmed_constraints or {}
+    single_product = constraints.get("_requested_product_id")
+    requested_products = {single_product} if single_product else set(constraints.get("comparison_product_ids", ()))
 
     for position, raw in enumerate(proposals, start=1):
         if not isinstance(raw, Mapping):
@@ -170,7 +172,7 @@ def build_candidates(
             raise RecommendationValidationError("Selector候选product_id为空或重复")
         seen_products.add(product_id)
         if requested_products and product_id not in requested_products:
-            rejected.append({"product_id": product_id, "reason": "不在用户指定的比较范围内", "source": "constraint_gate"})
+            rejected.append({"product_id": product_id, "reason": "不在用户指定的产品范围内" if single_product else "不在用户指定的比较范围内", "source": "constraint_gate"})
             continue
         review = dict(review_index.get(product_id, {}))
         if bool(review.get("hard_reject")):
