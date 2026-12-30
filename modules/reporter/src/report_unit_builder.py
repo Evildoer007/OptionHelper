@@ -968,6 +968,15 @@ def _contract_initial_premium_percent(contract: Mapping[str, Any] | None) -> str
 
 def _pricing_assumptions(pricing: Mapping[str, Any], market: Mapping[str, Any]) -> list[str]:
     """Display frozen Pricer inputs without estimating or filling defaults."""
+    def level(value: float) -> str:
+        # Small prices such as ETF quotes need their original tick precision.
+        return _decimal_text(value) if abs(value) < 100 else f"{value:,.2f}".rstrip("0").rstrip(".")
+
+    def rate_text(value: float) -> str:
+        if 0 < abs(value) < 0.001:
+            return _percent_text(value)
+        return f"{value * 100:.2f}".rstrip("0").rstrip(".") + "%"
+
     assumptions = []
     requested = _text(market.get("requested_valuation_date"))
     effective = _text(market.get("valuation_date") or market.get("market_as_of_date"))
@@ -987,20 +996,27 @@ def _pricing_assumptions(pricing: Mapping[str, Any], market: Mapping[str, Any]) 
             spot = _safe_number(raw_spot)
             if spot is None:
                 continue
-            if market.get("spot_input_source") == "manual":
-                assumptions.append(f"{asset}估值采用手动指定的标的价格{spot:,.4f}点。")
+            references = market.get("scenario_reference_prices")
+            initial = _safe_number(references.get(asset)) if isinstance(references, Mapping) else None
+            if initial is not None:
+                if initial == spot:
+                    assumptions.append(f"{asset}的期初参考价和估值点位均设为{level(spot)}点。")
+                else:
+                    assumptions.append(f"{asset}的期初参考价为{_decimal_text(initial)}点，估值点位为{_decimal_text(spot)}点。")
+            elif market.get("spot_input_source") == "manual":
+                assumptions.append(f"{asset}的估值点位设为{level(spot)}点。")
             elif market.get("spot_input_source") == "market_close" and market_date:
-                assumptions.append(f"{asset}估值采用{market_date}的收盘价{spot:,.4f}点。")
+                assumptions.append(f"{asset}估值采用{market_date}的收盘价{level(spot)}点。")
             else:
-                assumptions.append(f"{asset}估值采用的标的价格为{spot:,.4f}点。")
+                assumptions.append(f"{asset}估值采用的标的价格为{level(spot)}点。")
     rate = _safe_number(market.get("risk_free_rate"))
     if rate is not None:
-        assumptions.append(f"无风险利率为{rate:.2%}。")
+        assumptions.append(f"无风险利率为{rate_text(rate)}。")
     dividends = market.get("dividend_yield")
     if isinstance(dividends, Mapping):
         for asset, number in dividends.items():
             if _safe_number(number) is not None:
-                assumptions.append(f"{asset}股息率为{float(number):.2%}。")
+                assumptions.append(f"{asset}股息率为{rate_text(float(number))}。")
     vols = market.get("volatility")
     volatility_source = market.get("volatility_source")
     if isinstance(vols, Mapping):
@@ -1009,9 +1025,9 @@ def _pricing_assumptions(pricing: Mapping[str, Any], market: Mapping[str, Any]) 
             if volatility is None:
                 continue
             if volatility_source == "volatility_override":
-                assumptions.append(f"{asset}估值采用手动指定的年化波动率{volatility:.4%}。")
+                assumptions.append(f"{asset}的假设年化波动率为{rate_text(volatility)}。")
             else:
-                assumptions.append(f"{asset}估值采用的年化波动率为{volatility:.4%}。")
+                assumptions.append(f"{asset}估值采用的年化波动率为{rate_text(volatility)}。")
     if volatility_source == "historical_volatility":
         window, days = market.get("hv_window"), market.get("annualization_trading_days")
         if type(window) is int and type(days) is int:
