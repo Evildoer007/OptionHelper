@@ -335,8 +335,16 @@ class _ScopedResultPorts:
 
         candidates: list[dict[str, Any]] = []
         pending = self._tasks.pending_recommendation(self._principal, str(source["task_id"])) if self._tasks else None
+        state = pending or {}
+        entries = state.get("candidates", [])
+        # Named comparisons follow the user's input order. This is not a ranking.
+        comparison_only = (
+            len((state.get("confirmed_constraints") or {}).get("comparison_product_ids") or []) > 1
+            and not state.get("ranking_spec") and not state.get("approved_candidate_ids")
+            and not any(item.get("is_primary") or item.get("rank") for item in entries)
+        )
         recommendation_index = {
-            item["candidate_id"]: {**item, "rank": rank} for rank, item in enumerate((pending or {}).get("candidates", []), 1)
+            item["candidate_id"]: {"rank": position, **item} for position, item in enumerate(entries, 1)
         }
         for raw_candidate in source.get("candidates", []):
             if not isinstance(raw_candidate, Mapping):
@@ -510,9 +518,10 @@ class _ScopedResultPorts:
                     inputs = recommended.get("current_inputs", {})
                     if isinstance(inputs, Mapping):
                         candidate["research_context"] = self._source_research_context(inputs, group, str(source["task_id"]))
-                        candidate["recommendation_bound"] = True
-                        candidate["rank"] = recommended["rank"]
-                        candidate["is_primary"] = recommended["rank"] == 1
+                        if not comparison_only:
+                            candidate["recommendation_bound"] = True
+                            candidate["rank"] = recommended["rank"]
+                            candidate["is_primary"] = recommended.get("is_primary", recommended["rank"] == 1)
                         projection = recommended.get("public_projection", {})
                         for field in ("reason", "suitable_for", "not_suitable_for", "main_risks", "key_terms"):
                             if field in projection:
