@@ -17,7 +17,7 @@ from .config import DesignerConfig
 from .design_system_builder import build_design_system
 from .renderer import (
     PUBLIC_BRAND,
-    PARAMETER_SOURCE_LABELS,
+    PARAMETER_COLUMNS,
     SECTION_ORDER,
     as_dict,
     as_list,
@@ -25,6 +25,7 @@ from .renderer import (
     canonical_greeks,
     display_text,
     display_basis,
+    display_metric,
     detail_tables,
     esc,
     esc_rendered,
@@ -413,7 +414,7 @@ def _comparison_table(candidates: Sequence[Mapping[str, Any]], rows_by_candidate
                 if item is None:
                     row[f"c{index}"] = "—"
                     continue
-                value = display_text(item.get("value"), item.get("value_format")) + text(item.get("value_suffix"))
+                value = display_metric(item) + text(item.get("value_suffix"))
                 basis = display_basis(item)
                 row[f"c{index}"] = f"{value}（{basis}）" if basis else value
             table_rows.append(row)
@@ -471,17 +472,10 @@ def _parameter_detail_table(
     rows = public_parameter_rows(as_list(as_dict(facts.get("parameters")).get(group)))
     if not rows:
         return []
-    visible_rows = [
-        {
-            **as_dict(row),
-            "source": PARAMETER_SOURCE_LABELS.get(text(as_dict(row).get("source")), text(as_dict(row).get("source"))),
-        }
-        for row in rows
-    ]
     return [{
         "title": f'{text(candidate.get("label"))}：{title}',
-        "columns": [("cn", "条款"), ("symbol", "符号"), ("value", "取值"), ("source", "来源")],
-        "rows": visible_rows,
+        "columns": list(PARAMETER_COLUMNS),
+        "rows": rows,
     }]
 
 
@@ -580,6 +574,8 @@ def _aggregate_report(
         for item in candidates
     )
     preferred = next((item for item in candidates if item.get("is_primary")), None)
+    titles = list(dict.fromkeys(text(item.get("title")) for item in candidates if text(item.get("title"))))
+    comparison_name = "、".join(titles) if len(titles) == len(candidates) <= 3 else f"{len(candidates)}个候选结构对比"
     loss_bounds = [as_dict(as_dict(item.get("facts")).get("payoff")).get("expiry_loss_bound") for item in candidates]
     reasons = []
     if (preferred is candidates[0] and all(type(value) in (int, float) for value in loss_bounds)
@@ -661,8 +657,8 @@ def _aggregate_report(
         "meta": {**meta, "title": text(meta.get("title")) or MULTIREPORT_TITLE},
         "sections": list(SECTION_ORDER),
         "conclusion": {
-            "has_recommendation": has_recommendation,
-            "structure_name": text(preferred.get("title")) if preferred else f'{len(candidates)}个候选结构对比',
+            "has_recommendation": has_recommendation and preferred is not None,
+            "structure_name": text(preferred.get("title")) if preferred else comparison_name,
             "underlyings": "、".join(underlyings),
             "reasons": reasons,
             "risk_summary": risk_items[:2],
