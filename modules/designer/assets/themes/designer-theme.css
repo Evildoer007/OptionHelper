@@ -817,11 +817,9 @@ body.report-profile-a4 .plain-list li,
 body.report-profile-a4 .risk-list li { margin: 3px 0; }
 body.report-profile-a4 .disclaimer { margin-top: 12px; padding-top: 10px; line-height: 1.58; }
 
-.parameter-table__cn { width: 17%; }
-.parameter-table__en { width: 25%; }
-.parameter-table__symbol { width: 12%; }
-.parameter-table__value { width: 31%; }
-.parameter-table__source { width: 15%; }
+.parameter-table__cn { width: 32%; }
+.parameter-table__symbol { width: 20%; }
+.parameter-table__value { width: 48%; }
 .result-table--greeks th:nth-child(1),
 .result-table--greeks td:nth-child(1) { width: 42%; }
 .result-table--greeks th:nth-child(2),
@@ -838,8 +836,7 @@ body.report-profile-a4 .disclaimer { margin-top: 12px; padding-top: 10px; line-h
 .audit-table td:first-child { width: 30%; }
 .audit-table th:last-child,
 .audit-table td:last-child { width: 70%; }
-.table-wrap--parameters td:nth-child(2),
-.table-wrap--parameters td:nth-child(4) { overflow-wrap: break-word; }
+.table-wrap--parameters td:nth-child(2) { overflow-wrap: break-word; }
 
 @media (max-width: __BREAKPOINT_NARROW__) {
   .report-shell { display: block; width: 100%; }
