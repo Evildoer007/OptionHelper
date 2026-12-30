@@ -10,6 +10,7 @@ import pandas as pd
 
 from .config import PricingConfig
 from .market_resolver import market_snapshot_from_history
+from .observed_state import ObservedContractState
 from .observed_state_rebuilder import rebuild_observed_state_from_verified_history
 from .calendar_policy import requires_future_trading_calendar
 from .models import (
@@ -35,7 +36,10 @@ def price(pricing_input: PricingInput) -> PricingResult:
     if len(pricing_input.market_data_refs) > 1:
         raise ValueError("当前正式Pricer仅支持一个覆盖全部合同标的的market_data_ref")
     snapshot: Mapping[str, object] | None = None
+    contract = pricing_input.contract
     config = pricing_input.pricing_config
+    if config.initial_spot is not None and config.spot is None:
+        config = replace(config, spot=config.initial_spot)
     historical = pricing_input.historical_data
     data_ref = pricing_input.market_data_refs[0] if pricing_input.market_data_refs else None
     calendar_data = pricing_input.trading_calendar_data
@@ -160,8 +164,23 @@ def price(pricing_input: PricingInput) -> PricingResult:
         calendar_ref=calendar_ref,
         supplied_state=pricing_input.observed_contract_state,
     )
+    if config.initial_spot is not None:
+        # Keep the verified closing price in the original contract and audit
+        # the hypothetical inception level separately in the pricing evidence.
+        if len(contract.underlyings) != 1 or contract.identity.get("price_convention") != "normalized_100":
+            raise ValueError("指定期初点位仅适用于单标的、按期初100计价的合同")
+        start = contract.identity.get("contract_start_date")
+        state = ObservedContractState.from_value(observed_state, valuation_date=config.valuation_date)
+        if ((start and start != config.valuation_date) or state.lifecycle_status != "initial"
+                or state.observation_history or state.occurred_events or state.realized_cashflows
+                or config.time_to_maturity is not None and config.time_to_maturity != float(contract.terms["T"])):
+            raise ValueError("存续合同须沿用已核实的期初价，不能替换为假设点位")
+        asset = contract.underlyings[0]
+        contract = replace(contract, identity={
+            **contract.identity, "reference_prices": {asset: config.initial_spot},
+        })
     result = _price(
-        pricing_input.contract,
+        contract,
         config,
         market_snapshot=snapshot,
         observed_contract_state=observed_state,
@@ -178,6 +197,12 @@ def price(pricing_input: PricingInput) -> PricingResult:
             if key in snapshot
         }
         result = replace(result, market_snapshot={**result.market_snapshot, **provenance})
+    if config.initial_spot is not None:
+        result = replace(result, market_snapshot={
+            **result.market_snapshot, "spot_input_source": "manual",
+            "scenario_reference_prices": dict(contract.identity["reference_prices"]),
+            "original_reference_prices": dict(pricing_input.contract.identity.get("reference_prices", {})),
+        })
     return result
 
 
