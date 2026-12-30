@@ -131,7 +131,7 @@ class ConversationService:
                             identity, task_id, export_ids, delivery['formats'] if len(delivery['formats']) > 1 else delivery['format'],
                             cancelled=turn_cancelled, request=delivery)
                         export_handled = True
-                    elif delivery and not export_handled and existing_results_only(message):
+                    elif delivery and not export_handled and existing_results_only(message, prior=source_message):
                         deliver = getattr(self._report_delivery, 'deliver_existing_results', None)
                         if callable(deliver) and getattr(self._report_delivery, 'tools', None):
                             try:
