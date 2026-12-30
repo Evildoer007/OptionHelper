@@ -141,25 +141,29 @@ def _price_with_risk(adapter: ProductPricingAdapter, contract: ResolvedContract,
 
     maturity_years = float(config.time_to_maturity or contract.terms["T"])
     result = price_one(market, maturity_years)
-    risk_grid = build_risk_grid_spec(
-        contract=contract,
-        market=market,
-        maturity_years=maturity_years,
-        reference_price=reference_price,
-        term_catalog=load_registry()["term_catalog"],
-        config=config.risk_grid,
-        path_dependent=adapter.requires_trading_calendar,
-        trading_sessions=() if adapter.trading_calendar is None else tuple(adapter.trading_calendar["sessions"]),
-    )
-    curves, surfaces, risk_scenarios = vanilla_risk_outputs(
-        price_one=price_one,
-        market=market,
-        maturity_years=maturity_years,
-        reference_price=reference_price,
-        method=adapter.method,
-        risk_grid=risk_grid,
-        normalized_base=float(contract.terms.get("S0", 100.0)),
-    )
+    if getattr(config, "include_risk_grid", True):
+        risk_grid = build_risk_grid_spec(
+            contract=contract,
+            market=market,
+            maturity_years=maturity_years,
+            reference_price=reference_price,
+            term_catalog=load_registry()["term_catalog"],
+            config=config.risk_grid,
+            path_dependent=adapter.requires_trading_calendar,
+            trading_sessions=() if adapter.trading_calendar is None else tuple(adapter.trading_calendar["sessions"]),
+        )
+        curves, surfaces, risk_scenarios = vanilla_risk_outputs(
+            price_one=price_one,
+            market=market,
+            maturity_years=maturity_years,
+            reference_price=reference_price,
+            method=adapter.method,
+            risk_grid=risk_grid,
+            normalized_base=float(contract.terms.get("S0", 100.0)),
+        )
+    else:
+        # A summary still prices the full sample, headline Greeks and explicit scenarios.
+        curves, surfaces, risk_scenarios = [], [], []
     try:
         submitted_scenarios = scenario_values(
             price_one=price_one,
