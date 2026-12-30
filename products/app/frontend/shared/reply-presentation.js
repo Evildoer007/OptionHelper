@@ -23,14 +23,17 @@ export function withoutFactReferences(value, { streaming = false } = {}) {
   }
   return text.replace(/\[\s*fact\s*:\s*fact_[a-f0-9]{6,64}\s*\]|(?:fact\s*:\s*)?fact_[a-f0-9]{6,64}\b/gi, '');
 }
-function displayNumber(raw) {
-  const value = Number(raw.replace('−', '-'));
+function displayNumber(raw, percent, context) {
+  const value = Number(raw.replaceAll('−', '-'));
   if (!Number.isFinite(value)) return raw;
-  if (value !== 0 && Math.abs(value) < .01) {
+  const risk = /Delta|Gamma|Vega|Theta|Rho|每点/i.test(context);
+  const precision = percent && (risk || Math.abs(value) < .1) ? 8
+    : percent && /净估值|净现值|理论权利金|剩余合同价值|标准误/.test(context) ? 6 : 2;
+  if (value !== 0 && Math.abs(value) < (precision === 2 ? .01 : .0001)) {
     const [mantissa, exponent] = value.toExponential(2).split('e');
     return `${Number(mantissa).toString().replace('-', '−')}×10${String(Number(exponent)).split('').map(c => superscripts[c] || c).join('')}`;
   }
-  return new Intl.NumberFormat('zh-CN', {maximumFractionDigits:2,minimumFractionDigits:2}).format(value).replace('-', '−');
+  return new Intl.NumberFormat('zh-CN', {maximumFractionDigits:precision,minimumFractionDigits:2}).format(value).replace('-', '−');
 }
 function prose(value) {
   for (const [term, label] of terms) {
@@ -38,9 +41,12 @@ function prose(value) {
   }
   return value
     .replace(/\bchat-report-[a-f0-9]{12,64}\b/g, '历史报告')
-    .replace(/(?<![\w./−-])([−-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(%|CNY|count)(?![A-Za-z])/gi, (_, number, unit) => {
+    // Removing a citation can leave a second unit beyond the closing emphasis.
+    .replace(/(\d\\?%)(\*{1,3}|_{1,3})?(?:[ \t]*\\?%)+/g, '$1$2')
+    .replace(/(?<![\w./−-])([−-]?\d+(?:\.\d+)?(?:e[+−-]?\d+)?)\s*(%|CNY|count)(?![A-Za-z])/gi, (_, number, unit, offset, source) => {
       if (unit.toLowerCase() === 'count') return `${Number.isInteger(Number(number)) ? Number(number) : number}个`;
-      return displayNumber(number) + (unit.toUpperCase() === 'CNY' ? '元' : '%');
+      const context = source.slice(Math.max(0, offset - 65), offset).split(/[。；\n]/).pop();
+      return displayNumber(number, unit === '%', context) + (unit.toUpperCase() === 'CNY' ? '元' : '%');
     })
     .replace(/(?<![\w./-])-(?=\d)/g, '−');
 }
