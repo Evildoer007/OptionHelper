@@ -26,6 +26,7 @@ from .risk import ThetaNotApplicableError, ThetaRollValue, calculate_standard_gr
 
 _IMPLEMENTATION_ID = "standard-optionreg-discrete-mc"
 _PATH_BATCH_SIZE = 2048
+_TERMINAL_BATCH_SIZE = 32768
 _CACHED_DRAW_LIMIT = 2_000_000
 _PREPARED_SESSION_LIMIT = 4
 
@@ -253,10 +254,39 @@ class _PathPricingSession:
     def raw_values(self, market: MarketState) -> np.ndarray:
         return self.raw_values_many((market,))[0]
 
+    def _terminal_values(self, markets, inputs, discounted) -> bool:
+        """Stream single-step valuations over the same draws, one shock at a time."""
+        from runtime.contracts.contract_api import discount_terminal_cashflows
+
+        if self.history is not None or self.steps != 1 or self.asset_count != 1 or self.cached_draws is None:
+            return False
+        paths = np.empty((min(self.config.paths, _TERMINAL_BATCH_SIZE), 2, 1))
+        for market, (spots, vols, yields, _), target in zip(markets, inputs, discounted):
+            carry = market.risk_free_rate - yields if market.carry is None else market.carry
+            drift = (carry - 0.5 * vols ** 2) * self.dt
+            scale = vols * self.sqrt_dt
+            paths[:, 0, :] = spots
+            for start in range(0, self.config.paths, len(paths)):
+                draws = self.cached_draws[start:start + len(paths), 0, :]
+                block = paths[:len(draws)]
+                block[:, 1, :] = spots * np.exp(drift + scale * draws)
+                if not np.isfinite(block).all() or np.any(block <= 0.0):
+                    raise ValueError("模拟价格路径必须为有限正数")
+                values = discount_terminal_cashflows(
+                    self.prepared_evaluator, block, rate=market.risk_free_rate, elapsed_years=self.elapsed,
+                )
+                if values is None:
+                    return False
+                target[start:start + len(block)] = values
+        return True
+
     def raw_values_many(self, markets: tuple[MarketState, ...]) -> tuple[np.ndarray, ...]:
         if not markets:
             return ()
         discounted = tuple(np.empty(self.config.paths, dtype=float) for _ in markets)
+        inputs = tuple(_asset_inputs(self.instrument, market) for market in markets)
+        if self._terminal_values(markets, inputs, discounted):
+            return discounted
         start = 0
         per_market_batch = max(1, _PATH_BATCH_SIZE // len(markets))
         batches = (
@@ -271,8 +301,7 @@ class _PathPricingSession:
         for draws in batches:
             count = len(draws)
             path_blocks = []
-            for market in markets:
-                spots, volatilities, dividend_yields, _ = _asset_inputs(self.instrument, market)
+            for market, (spots, volatilities, dividend_yields, _) in zip(markets, inputs):
                 carry = market.risk_free_rate - dividend_yields if market.carry is None else market.carry
                 drift = (carry - 0.5 * volatilities ** 2)[None, None, :] * self.dt[None, :, None]
                 diffusion_scale = volatilities[None, None, :] * self.sqrt_dt[None, :, None]
