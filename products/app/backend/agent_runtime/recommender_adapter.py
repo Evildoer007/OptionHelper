@@ -14,6 +14,7 @@ import math
 import re
 import sys
 from dataclasses import replace
+from datetime import datetime
 from runpy import run_path
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -37,6 +38,7 @@ from modules.recommender.ports import AgentPort, AgentRunReceipt, AgentStepResul
 from modules.recommender.service import RecommendationInputRequired, RecommenderService
 from modules.recommender.config import RecommenderConfig
 from modules.recommender.interaction import (
+    apply_pricing_assumptions,
     confirmed_pricing_assumptions,
     confirmed_term_overrides,
     merge_confirmed_constraints,
@@ -698,6 +700,13 @@ class AppToolPort(ToolPort):
         self._identity = identity
         self._task_id = task_id
         self._visible_event_sink = visible_event_sink
+        self._unavailable_data = set()
+        self._failure_lock = RLock()
+
+    @property
+    def market_data_unavailable(self) -> bool:
+        with self._failure_lock:
+            return bool(self._unavailable_data)
 
     def call(self, module: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
         return self._executor.call(self._identity, self._task_id, f"{module}.run", payload)
@@ -889,6 +898,14 @@ class AppToolPort(ToolPort):
         except Exception:
             self._emit_visible_event("host_module", "failed", "候选验证模块未完成。")
             raise
+        with self._failure_lock:
+            for module in modules:
+                key = (candidate_id, module)
+                failure = (result.get("module_failures") or {}).get(module) or {}
+                if failure.get("failure_code") == "provider_unavailable":
+                    self._unavailable_data.add(key)
+                elif (result.get("module_statuses") or {}).get(module) == "succeeded":
+                    self._unavailable_data.discard(key)
         completed_status, summary = candidate_validation_status(result)
         self._emit_visible_event("host_module", completed_status, summary)
         return result
@@ -1319,15 +1336,11 @@ class RecommenderAdapter:
             str(review_policy_for(identity)).strip().lower()
             if callable(review_policy_for) else "standard-review"
         )
+        tool_port = AppToolPort(self._tools, identity, task_id, visible_event_sink=visible_event_sink)
         service = RecommenderService(
             agent_port=agent_port,
             knowledge_port=AppKnowledgePort(self._registry.capability_root, catalog_version),
-            tool_port=AppToolPort(
-                self._tools,
-                identity,
-                task_id,
-                visible_event_sink=visible_event_sink,
-            ),
+            tool_port=tool_port,
             config=RecommenderConfig(
                 agent_mode=mode,
                 multi_agent_preset=preset_id,
@@ -1356,6 +1369,9 @@ class RecommenderAdapter:
             raise ValidationError("App内Recommender不得返回freeform")
         recommendation = result.get("recommendation_set")
         if isinstance(recommendation, Mapping) and recommendation.get("status") == "unavailable":
+            if tool_port.market_data_unavailable:
+                recommendation = {**recommendation, "market_data_unavailable": True}
+                result = {**result, "recommendation_set": recommendation}
             # Keep the actual validation failure for diagnosis; public wording alone
             # cannot distinguish an empty product search from a provider error.
             session_id = self._tasks.conversation_session_id(identity, task_id)
@@ -1512,6 +1528,7 @@ class AppConversationToolExecutor:
                 raise ValidationError("RecommenderAdapter未绑定")
             return self.recommend(identity, task_id, str(arguments.get("prompt", "")))
         if module == "reporter" and action == "run":
+            from ..report_delivery import existing_results_only
             messages = self._tasks.get(identity, task_id).get("messages", []) if self._tasks else []
             expected = self._turn_report_request(identity, task_id, messages)
             if expected and not expected['export_only'] and not expected['multiple']:
@@ -1529,15 +1546,21 @@ class AppConversationToolExecutor:
             if export_format not in {"html", "pdf", "docx"}:
                 raise ValidationError("报告格式应为HTML、PDF或Word")
             arguments = {**arguments, "format": "html"}
+            selection_options = {}
+            if expected:
+                prompt = expected.get("source_message") or messages[-1]["content"]
+                if existing_results_only(prompt) and re.search(r"本轮|之前的合同不要|只用刚才", prompt):
+                    selection_options["direct_turn"] = (messages, prompt)
             prepared = self._prepare_report(
                 identity,
                 task_id,
                 arguments,
+                **selection_options,
             )
             if prepared.get("status") == "needs_input":
                 return prepared
             response = self._dispatch(identity, task_id, name, module, prepared)
-            result = _with_report_delivery(response, prepared, excluded=self._excluded_research_modules(identity, task_id))
+            result = _with_report_delivery(response, prepared, excluded=self._excluded_research_modules(identity, task_id, for_report=True))
             if result.get("status") in {"succeeded", "completed", "partial"}:
                 report_id = prepared["selection"]["report_run_id"]
                 return self._export_report(identity, task_id, report_id, export_format, result)
@@ -1678,9 +1701,7 @@ class AppConversationToolExecutor:
                 if isinstance(pricing, Mapping):
                     # User-confirmed assumptions override role suggestions and
                     # engine defaults on every candidate and delivery path.
-                    pricing = {**pricing, **confirmed_pricing_assumptions(confirmed)}
-                    if "hv_window" in confirmed:
-                        pricing.pop("volatility_override", None)
+                    pricing = apply_pricing_assumptions(pricing, confirmed)
                     methods = product.get("terms", {}).get("pricing_methods", ())
                     if pricing.get("model_method") not in methods:
                         raise ValidationError("候选定价方法不适用于当前产品，不能静默替换")
@@ -1943,7 +1964,7 @@ class AppConversationToolExecutor:
             return request
         delivery = getattr(self, "report_delivery", None)
         context = delivery.request_context(identity, task_id, latest) if delivery is not None else None
-        return context["request"] if context else None
+        return {**context["request"], "source_message": context.get("source_message", latest)} if context else None
 
     def _export_report(self, identity, task_id, report_id, fmt, result):
         exported = self.report_delivery.export(identity, task_id, report_id, fmt)
@@ -1980,10 +2001,14 @@ class AppConversationToolExecutor:
         messages = self._tasks.get(identity, task_id).get("messages", [])
         latest = next((str(row.get("content", "")) for row in reversed(messages) if row.get("role") == "user"), "")
         expected = self._turn_report_request(identity, task_id, messages)
+        source = (expected or {}).get("source_message", latest)
+        reuse_only = existing_results_only(latest, prior=source)
         if not candidates:
             # Desk calculations are valid report sources without a recommendation.
             # Reporter retains task ownership, contract and run verification.
-            if existing_results_only(latest):
+            if reuse_only:
+                if re.search(r"这次推荐|本(?:次|轮)(?:的)?推荐", source):
+                    return {"status": "needs_input", "message": "本轮没有可用的推荐结果，未使用旧合同或启动新计算。"}
                 if expected and not expected["multiple"]:
                     kind = expected["template"]
                     fmt = fmt if fmt in expected.get("formats", [expected["format"]]) else expected["format"]
@@ -2007,12 +2032,15 @@ class AppConversationToolExecutor:
         if expected and not expected["multiple"]:
             kind = expected["template"]
             fmt = fmt if fmt in expected.get("formats", [expected["format"]]) else expected["format"]
-        reuse_only = existing_results_only(latest)
         scope = _recommendation_research_prompt(messages, latest)
+        if source != latest and source not in scope:
+            scope = f"{source}\n{scope}"
         modules = required_delivery_modules(scope, kind, has_recommendation=True)
         if kind.startswith("multi"):
             named = set(current.get("comparison_product_ids", ()))
             if len(candidates) < 2 or named and {item["product_id"] for item in candidates} != named:
+                if reuse_only:
+                    return {"status": "needs_input", "message": "本轮推荐未包含全部指定结构，未使用旧合同、重新计算或生成对比报告。"}
                 return {"status": "partial", "message": "尚未取得全部指定结构的可核验结果，不能交付完整对比报告。"}
         if modules or reuse_only:
             ordered = sorted(candidates, key=lambda item: (not bool(item.get("is_primary")), item.get("rank", 1000000)))
@@ -2031,7 +2059,7 @@ class AppConversationToolExecutor:
                                        for item in refs.values()):
                     return {"status": "needs_input", "message": "已保存结果缺少本次报告要求的计算，未启动新计算。"}
                 result = _with_report_delivery(self._dispatch(identity, task_id, "reporter.run", "reporter", prepared),
-                                               prepared, excluded=self._excluded_research_modules(identity, task_id))
+                                               prepared, excluded=self._excluded_research_modules(identity, task_id, for_report=True))
                 reference = result.get("report_run_ref", {})
                 report_id = reference.get("report_run_id")
                 return self._export_report(identity, task_id, report_id, fmt, result) if report_id else result
@@ -2241,7 +2269,7 @@ class AppConversationToolExecutor:
             }
         report = _with_report_delivery(
             self._dispatch(identity, task_id, "reporter.run", "reporter", prepared),
-            prepared, excluded=self._excluded_research_modules(identity, task_id),
+            prepared, excluded=self._excluded_research_modules(identity, task_id, for_report=True),
         )
         report_status = str(report.get("status", "")).strip().lower()
         receipt = dict(report.get("delivery", {}))
@@ -2292,7 +2320,7 @@ class AppConversationToolExecutor:
                     mismatches = _pricing_mismatches(config, snapshot, pricing_expected)
                     if mismatches:
                         labels = {"valuation_date": "估值日期", "hv_window": "历史波动率口径", "risk_free_rate": "无风险利率",
-                                  "volatility_override": "指定年化波动率",
+                                  "volatility_override": "指定年化波动率", "initial_spot": "期初点位", "spot": "估值点位",
                                   "dividend_yield": "股息率", "model_method": "估值方法"}
                         raise ValidationError("已保存估值与请求的" + "、".join(labels.get(key, key) for key in mismatches)
                                               + "不一致，不能用它生成报告。")
@@ -2342,14 +2370,16 @@ class AppConversationToolExecutor:
             request_id=f"conversation-{uuid4().hex}",
         ))
 
-    def _excluded_research_modules(self, identity, task_id):
+    def _excluded_research_modules(self, identity, task_id, *, for_report=False):
         from runtime.research_policy import blocked_research_modules
+        from ..report_delivery import excluded_report_modules
         get_task = getattr(getattr(self, "_tasks", None), "get", None)
         if not callable(get_task):
             return set()
         messages = get_task(identity, task_id).get("messages", [])
         latest = next((row.get("content", "") for row in reversed(messages) if row.get("role") == "user"), "")
-        return blocked_research_modules(_recommendation_research_prompt(messages, latest))
+        scope = _recommendation_research_prompt(messages, latest)
+        return excluded_report_modules(scope) if for_report else blocked_research_modules(scope)
 
     def _prepare_report(
         self,
@@ -2358,12 +2388,13 @@ class AppConversationToolExecutor:
         arguments: Mapping[str, Any],
         *,
         report_run_id: str | None = None,
+        direct_turn: tuple[Sequence[Mapping[str, Any]], str] | None = None,
     ) -> dict[str, Any]:
         """Turn a semantic chat request into one server-owned Reporter selection."""
 
         if self._results is None:
             return _report_needs_input()
-        excluded = self._excluded_research_modules(identity, task_id)
+        excluded = self._excluded_research_modules(identity, task_id, for_report=True)
         report_modules = tuple(label for label, module in _REPORT_TO_COMPUTE_MODULE.items() if module not in excluded)
         default_kind = "report"
         requested_kind = str(arguments.get("kind") or arguments.get("output_type") or default_kind).strip().lower()
@@ -2429,7 +2460,18 @@ class AppConversationToolExecutor:
         sources = catalog.get("sources") if isinstance(catalog, Mapping) else None
         if not isinstance(sources, list) or not sources:
             return _report_needs_input()
-        sources = [_current_report_source(source, preserve_variants=requested_candidate_ids is not None)
+        if direct_turn and not current:
+            from ..report_delivery import required_delivery_modules
+            from runtime.knowledger.search import mentioned_product_ids
+            messages, prompt = direct_turn
+            sources = _direct_turn_sources(sources, task_id, messages, required_delivery_modules(prompt, requested_kind))
+            named = mentioned_product_ids(prompt)
+            if named and requested_candidate_ids is None:
+                requested_product_ids = list(named)
+            if len(sources) != 1 or (delivery_mode == "single" and requested_kind != "quote"
+                                    and len(requested_candidate_ids or requested_product_ids or sources[0]["candidates"]) != 1):
+                return {"status": "needs_input", "message": "请确认本轮已算好的合同及所需结果。未引用旧合同或重新计算。"}
+        sources = [_current_report_source(source, preserve_variants=direct_turn is not None or requested_candidate_ids is not None)
                    for source in sources if isinstance(source, Mapping)]
         if chosen:
             # Legacy tasks may reuse a candidate id across different contracts.
@@ -2576,7 +2618,8 @@ class AppConversationToolExecutor:
                 for item in source.get("candidates", [])
                 if isinstance(item, Mapping)
             ]
-            selected_candidates.sort(key=lambda item: (int(item.get("rank", 10_000)), str(item.get("candidate_id", ""))))
+            if requested_product_ids is None:
+                selected_candidates.sort(key=lambda item: (int(item.get("rank", 10_000)), str(item.get("candidate_id", ""))))
             if len(selected_candidates) < 2:
                 return {
                     "status": "needs_input",
@@ -2708,6 +2751,57 @@ def _report_matches_recommendation(report: Mapping[str, Any], current: Mapping[s
                                    confirmed_constraints: Mapping[str, Any] | None = None) -> bool:
     from ..reporter_adapter import report_source_matches_recommendation
     return report_source_matches_recommendation(report, current, confirmed_constraints)
+
+
+def _direct_turn_sources(sources, task_id, messages, required):
+    """Restrict direct calculations to the preceding answer, including report retries."""
+    from ..report_delivery import delivery_request, existing_results_only
+
+    def stamp(value):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else None
+
+    # A request for another format does not begin a new calculation. Any
+    # unrelated turn, even a failed one, prevents fallback to older results.
+    end = None
+    for message in reversed(messages[:-1]):
+        if message.get("role") == "assistant":
+            end = stamp(message.get("created_at")) if message.get("status") in {"completed", "partial"} else None
+        elif message.get("role") == "user":
+            text = message.get("content", "")
+            if existing_results_only(text) and delivery_request(text):
+                end = None
+                continue
+            start = stamp(message.get("created_at"))
+            if start is None or end is None or start >= end:
+                return []
+            break
+    else:
+        return []
+
+    scoped = []
+    for source in sources:
+        if source.get("task_id") != task_id or source.get("analysis_case_id") != f"chat-{task_id}":
+            continue
+        candidates = []
+        for item in source["candidates"]:
+            display = {key: row for key, row in item.get("run_display", {}).items()
+                       if (at := stamp(row.get("run_time"))) and start <= at <= end}
+            refs = {}
+            for module, options in item.get("module_run_options", {}).items():
+                matches = [ref for ref in options if ref.get("run_id") in display]
+                if len(matches) > 1:
+                    return []
+                if matches:
+                    refs[module] = matches[0]
+            if refs and set(required).issubset(_REPORT_TO_COMPUTE_MODULE.get(k) for k in refs):
+                candidates.append({**item, "module_run_refs": refs, "module_run_options": {}, "run_display": display})
+        if candidates:
+            scoped.append({**source, "candidates": candidates})
+    return scoped
 
 
 def _current_report_source(source: Mapping[str, Any], *, preserve_variants: bool = False) -> dict[str, Any]:
@@ -3185,8 +3279,18 @@ def _persisted_constraints(constraints: Mapping[str, Any]) -> dict[str, Any]:
 def _pricing_mismatches(
     config: Mapping[str, Any], snapshot: Mapping[str, Any], expected: Mapping[str, Any],
 ) -> list[str]:
-    """Check both the requested inputs and the volatility actually used for pricing."""
+    """Check the requested inputs and the values actually used for pricing."""
     mismatches = [key for key, value in expected.items() if config.get(key) != value]
+    level = expected.get("spot", expected.get("initial_spot"))
+    if level is not None:
+        spots = snapshot.get("spot")
+        if not isinstance(spots, Mapping) or list(spots.values()) != [level]:
+            if "spot" not in mismatches:
+                mismatches.append("spot")
+        if "initial_spot" in expected and "initial_spot" not in mismatches:
+            refs = snapshot.get("scenario_reference_prices")
+            if not isinstance(spots, Mapping) or refs != dict.fromkeys(spots, expected["initial_spot"]):
+                mismatches.append("initial_spot")
     if "hv_window" in expected and "hv_window" not in mismatches:
         if snapshot.get("volatility_source") != "historical_volatility":
             mismatches.append("hv_window")
