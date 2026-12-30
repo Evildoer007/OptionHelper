@@ -13,6 +13,7 @@ from typing import Any
 from ..authorization.policy import AuthorizationPolicy
 from ..errors import AuthorizationError, ValidationError
 from ..identity.session_identity import SessionIdentity
+from ..position_amounts import premium_amount_facts
 from ..stores.result_store import ResultStore
 from ..task_runtime.task_service import TaskService
 from .redaction import redact_text
@@ -101,7 +102,9 @@ class ContextBuilder:
                     by_run = {row["run_ref"]["run_id"]: row for row in facts["module_run_facts"]}
                     for run in view["runs"]:
                         if run["run_id"] in by_run:
-                            by_run[run["run_id"]]["facts"].extend(amount_fact_rows(view, run))
+                            summary = by_run[run["run_id"]]
+                            summary["facts"].extend(premium_amount_facts(view["position_size"], summary))
+                            summary["facts"].extend(amount_fact_rows(view, run))
                 except (AuthorizationError, ValidationError, KeyError, OSError):
                     facts["amount_facts_status"] = "unavailable"
         surface = self._tasks.model_surface(identity, task_id, controlled_facts=facts)
@@ -159,6 +162,8 @@ class ResultStoreObservationBuilder:
         if not isinstance(recommendation, Mapping) or recommendation.get("task_id") != task_id:
             return {}
         facts, terms, contexts, seen = [], [], {}, set()
+        completed_runs = []
+        setting = self._tasks.position_size(identity, task_id) if self._tasks is not None else None
         for candidate in recommendation.get("candidates", ()):
             if not isinstance(candidate, Mapping):
                 continue
@@ -197,15 +202,20 @@ class ResultStoreObservationBuilder:
                     continue
                 binding = {"candidate_id": candidate["candidate_id"], "product_id": candidate["product_id"],
                            "run_id": reference["run_id"], "module": module}
+                if record["status"] == "succeeded":
+                    completed_runs.append(binding)
                 if isinstance(summary.get("calculation_context"), Mapping):
                     contexts[candidate["candidate_id"]] = {**binding, **summary["calculation_context"]}
+                if setting:
+                    summary = {**summary, "facts": [*summary.get("facts", ()), *premium_amount_facts(setting, summary)]}
                 for collection, target in (("facts", facts), ("contract_term_facts", terms)):
                     for fact in summary.get(collection, ()):
                         key = (collection, fact.get("fact_ref"))
                         if key not in seen:
                             seen.add(key)
                             target.append({**fact, **binding})
-        return {"facts": facts, "contract_term_facts": terms, "calculation_contexts": list(contexts.values())}
+        return {"facts": facts, "contract_term_facts": terms, "calculation_contexts": list(contexts.values()),
+                "completed_runs": completed_runs}
 
     def facts_for(
         self, identity: SessionIdentity, task_id: str, _tool: str, value: Mapping[str, Any],
@@ -218,6 +228,8 @@ class ResultStoreObservationBuilder:
                 references = self._tasks.get(identity, task_id).get("run_refs", [])[-12:]
                 view = task_amounts(self._tasks, self._results, identity, task_id, references=references, position=setting)
                 for run in view["runs"]:
+                    summary = self._results.verified_fact_summary(identity, run["source_ref"])
+                    facts.extend(premium_amount_facts(setting, summary))
                     facts.extend(amount_fact_rows(view, run))
             return {"facts": facts}
         if _tool == "recommender.run":
@@ -230,6 +242,7 @@ class ResultStoreObservationBuilder:
             from ..position_amounts import task_amounts, amount_fact_rows
             setting = self._tasks.position_size(identity, task_id)
             if setting:
+                summary["facts"].extend(premium_amount_facts(setting, summary))
                 view = task_amounts(self._tasks, self._results, identity, task_id, references=[reference], position=setting)
                 for run in view["runs"]:
                     summary["facts"].extend(amount_fact_rows(view, run))
