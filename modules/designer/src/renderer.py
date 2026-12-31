@@ -56,6 +56,8 @@ _MATH_SUBSCRIPT_TOKEN = re.compile(
     r"(?<![A-Za-z0-9_])(?:[A-Za-zΠπ]|Pi)_[A-Za-z0-9]+(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?:K[12]|S0)(?![A-Za-z0-9_])"
 )
 _MATH_EXPRESSION = re.compile(r"[A-Za-zΠπ]+(?:_[A-Za-z0-9]+)?|\d+(?:\.\d+)?|<=|>=|!=|[+\-×*/=(),<>]")
+SCIENTIFIC_EXPONENT = re.compile(r"(?<=×10)[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+")
+EXPONENT_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
 _SUPERSCRIPT_DIGITS = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
 _PUBLIC_VALUE_TEXT = {
     "cny": "人民币",
@@ -114,6 +116,12 @@ def _mathematical_minus(value: str) -> str:
     return value.replace("-", "−", 1) if value.startswith("-") else value
 
 
+def _scientific_text(value: float, precision: int = 2) -> str:
+    mantissa, exponent = f"{value:.{precision}e}".split("e")
+    coefficient = _mathematical_minus(mantissa.rstrip("0").rstrip("."))
+    return f"{coefficient}×10{str(int(exponent)).translate(_SUPERSCRIPT_DIGITS)}"
+
+
 def _number_text(value: int | float | str, digits: int = 2) -> str:
     """Use one public number notation in every reader-facing surface."""
 
@@ -121,9 +129,7 @@ def _number_text(value: int | float | str, digits: int = 2) -> str:
     if numeric == 0:
         return "0"
     if round(numeric, digits) == 0 or abs(numeric) >= 1_000_000_000_000:
-        mantissa, exponent = f"{numeric:.2e}".split("e")
-        rendered_mantissa = _mathematical_minus(mantissa.rstrip("0").rstrip("."))
-        return f"{rendered_mantissa}×10{str(int(exponent)).translate(_SUPERSCRIPT_DIGITS)}"
+        return _scientific_text(numeric)
     rendered = f"{numeric:,.{digits}f}"
     if digits:
         rendered = rendered.rstrip("0").rstrip(".")
@@ -196,6 +202,57 @@ def chart_axis_precision(values: Sequence[Any], value_format: Any = "number", *,
     if str(value_format or "").lower() == "percent":
         step *= 100
     return min(6, max(2, math.ceil(-math.log10(step))))
+
+
+def chart_tick_labels(ticks: Sequence[float], value_format: Any = "number", suffix: str = "") -> list[str]:
+    """Format one axis together so nearby ticks never collapse to the same label."""
+    unit = str(value_format or "number").casefold()
+    values = [value * 100 if unit == "percent" else value for value in ticks]
+    ending = str(suffix or "")
+    if unit in {"percent", "percent_points"}:
+        ending = "%" + ending.lstrip("%％")
+    for precision in range(2, 17):
+        labels = []
+        for value in values:
+            magnitude = abs(value)
+            if 0 < magnitude < 0.001 or magnitude >= 1e12:
+                label = _scientific_text(value, precision)
+            else:
+                digits = precision if magnitude == 0 or magnitude >= 1 else precision - math.floor(math.log10(magnitude))
+                label = _number_text(value, digits)
+            labels.append(label + ending)
+        if len(set(labels)) == len(set(values)):
+            break
+    return labels
+
+
+def chart_value_axis(
+    values: Sequence[float], chart_type: str, value_format: Any, suffix: str = "",
+) -> tuple[float, float, list[str]]:
+    """Choose the print axis without rounding or replacing the underlying observations."""
+    low, high = (min(values), max(values)) if values else (0.0, 1.0)
+    if chart_type == "bar":
+        low, high = min(low, 0.0), max(high, 0.0)
+    elif low < high:
+        # Keep a curve's vanishing tail on a readable zero baseline.
+        if 0 < low < high * 1e-6:
+            low = 0.0
+        if low * 1e-6 < high < 0:
+            high = 0.0
+    if low == high:
+        padding = abs(low) * 0.02 or 1.0
+        low, high = low - padding, high + padding
+    elif chart_type == "line" and (low == 0 or high == 0):
+        # Round a one-sided axis outwards only if it adds at most 10% headroom.
+        span = high - low
+        step = span / 4
+        unit = 0.5 * 10.0 ** math.floor(math.log10(step)) if step else 0.0
+        if unit:
+            bound = 4 * math.ceil(step / unit) * unit
+            if span <= bound <= span * 1.1:
+                low, high = (0.0, bound) if low == 0 else (-bound, 0.0)
+    ticks = [low, *(low + (high - low) * i / 4 for i in (1, 2, 3)), high]
+    return low, high, chart_tick_labels(ticks, value_format, suffix)
 
 
 def chart_category(value: Any, axis_name: Any, *, digits: int = 2) -> str:
@@ -655,6 +712,8 @@ def validate_payload(payload: dict[str, Any]) -> None:
 def status_box(module: dict[str, Any]) -> str:
     status = text(module.get("status") or "pending").lower()
     note = text(module.get("note"))
+    if not note and status == "failed":
+        note = "本项分析未能完成，未提供计算结果。"
     if not note:
         return ""
     label = STATUS_LABELS.get(status, "")
