@@ -21,7 +21,9 @@ from xml.etree import ElementTree
 
 from .design_tokens import TOKENS
 from .system_fonts import windows_font_candidates
-from .renderer import display_text, chart_axis_precision, chart_category, numeric_line_axis
+from .renderer import (
+    EXPONENT_ASCII, SCIENTIFIC_EXPONENT, chart_axis_precision, chart_category, chart_value_axis, numeric_line_axis,
+)
 
 
 REPORTLAB_VERSION = "5.0.0"
@@ -42,7 +44,7 @@ class PdfRuntimeError(RuntimeError):
     """Raised when the pinned local PDF runtime is not usable."""
 
 
-BlockKind = Literal["conclusion", "heading", "paragraph", "item", "caption", "table_caption", "table", "metric_grid", "chart", "chart_summary", "svg", "image"]
+BlockKind = Literal["conclusion", "heading", "header_note", "paragraph", "item", "caption", "table_caption", "table", "metric_grid", "chart", "chart_summary", "svg", "image"]
 class PdfTableRows(list[list[str]]):
     """Table rows carrying the density already selected by HTML rendering."""
 
@@ -120,8 +122,6 @@ def _clean_text(value: str) -> str:
 _SUB_OPEN, _SUB_CLOSE = "\ue000", "\ue001"
 _SUPER_OPEN, _SUPER_CLOSE = "\ue002", "\ue003"
 _MATH_ROW_BREAK = "\ue004"
-_SCIENTIFIC_SUPERSCRIPT_RUN = re.compile(r"(?<=×10)[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+")
-_SCIENTIFIC_SUPERSCRIPT_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
 
 
 def _mathml_text(markup: str) -> str:
@@ -202,6 +202,7 @@ class _PublicHtmlParser(HTMLParser):
         self._module_state: list[str] | None = None
         self._math_parts: list[str] | None = None
         self._chart_figure_depth = 0
+        self._in_header = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
@@ -210,6 +211,8 @@ class _PublicHtmlParser(HTMLParser):
             return
         if self._ignored:
             return
+        if tag == "header":
+            self._in_header = True
         if tag == "math":
             self._math_parts = ["<math>"]
             return
@@ -323,6 +326,8 @@ class _PublicHtmlParser(HTMLParser):
             return
         if self._ignored:
             return
+        if tag == "header":
+            self._in_header = False
         if self._math_parts is not None:
             if tag == "math":
                 self._math_parts.append("</math>")
@@ -450,6 +455,8 @@ class _PublicHtmlParser(HTMLParser):
                     self.blocks.append(("table_caption", 0, value))
             elif tag == "figcaption":
                 self.blocks.append(("caption", 0, value))
+            elif tag == "p" and self._in_header:
+                self.blocks.append(("header_note", 0, value))
             else:
                 self.blocks.append(("paragraph", 0, value))
             return
@@ -741,8 +748,8 @@ def _mixed_markup(value: str, *, latin_font: str, cjk_font: str) -> str:
         lambda match: _SUB_OPEN + match.group().translate(str.maketrans("₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎", "0123456789+-=()")) + _SUB_CLOSE,
         value,
     )
-    value = _SCIENTIFIC_SUPERSCRIPT_RUN.sub(
-        lambda match: _SUPER_OPEN + match.group(0).translate(_SCIENTIFIC_SUPERSCRIPT_ASCII) + _SUPER_CLOSE,
+    value = SCIENTIFIC_EXPONENT.sub(
+        lambda match: _SUPER_OPEN + match.group(0).translate(EXPONENT_ASCII) + _SUPER_CLOSE,
         value,
     )
 
@@ -1176,7 +1183,9 @@ def _svg_flowable(markup: str, *, content_width: float, latin_font: str, cjk_fon
                         canvas.setFont(cjk_font if any(not char.isascii() for char in content) else latin_font, font_size)
                         x, y = point(_svg_number(element.get("x")), _svg_number(element.get("y")))
                         anchor = element.get("text-anchor")
-                        if anchor == "middle":
+                        if SCIENTIFIC_EXPONENT.search(content):
+                            _draw_chart_tick(canvas, x, y, content, font=latin_font, size=font_size, anchor=anchor)
+                        elif anchor == "middle":
                             canvas.drawCentredString(x, y, content)
                         elif anchor == "end":
                             canvas.drawRightString(x, y, content)
@@ -1197,11 +1206,11 @@ def _svg_flowable(markup: str, *, content_width: float, latin_font: str, cjk_fon
     return _PayoffSvg()
 
 
-def _draw_chart_tick(canvas: Any, x: float, y: float, label: str, *, font: str, size: float) -> None:
-    """Draw a right-aligned scientific tick without relying on Unicode exponent glyphs."""
+def _draw_chart_tick(canvas: Any, x: float, y: float, label: str, *, font: str, size: float, anchor: str = "end") -> None:
+    """Preserve the tick anchor and typeset the exponent with ordinary font glyphs."""
     from reportlab.pdfbase.pdfmetrics import stringWidth
 
-    matches = list(_SCIENTIFIC_SUPERSCRIPT_RUN.finditer(label))
+    matches = list(SCIENTIFIC_EXPONENT.finditer(label))
     if not matches:
         canvas.drawRightString(x, y, label)
         return
@@ -1209,11 +1218,12 @@ def _draw_chart_tick(canvas: Any, x: float, y: float, label: str, *, font: str, 
     offset = 0
     for match in matches:
         runs.append((label[offset:match.start()], size, 0.0))
-        runs.append((match.group().translate(_SCIENTIFIC_SUPERSCRIPT_ASCII), size * 0.7, size * 0.35))
+        runs.append((match.group().translate(EXPONENT_ASCII), size * 0.7, size * 0.35))
         offset = match.end()
     runs.append((label[offset:], size, 0.0))
     width = sum(stringWidth(text, font, run_size) for text, run_size, _rise in runs)
-    text_object = canvas.beginText(x - width, y)
+    offset = width if anchor == "end" else width / 2 if anchor == "middle" else 0
+    text_object = canvas.beginText(x - offset, y)
     for text, run_size, rise in runs:
         text_object.setFont(font, run_size)
         text_object.setRise(rise)
@@ -1278,6 +1288,12 @@ def _chart_flowable(spec: Mapping[str, Any], *, content_width: float, latin_font
         def draw(self) -> None:
             canvas = self.canv
             left, right, top, bottom = 44.0, 16.0, 20.0, 34.0
+            if chart_type != "heatmap":
+                values = [number(item) for entry in series for item in list(entry.get("data") or [])]
+                finite = [item for item in values if item is not None]
+                low, high, labels = chart_value_axis(finite, chart_type, spec.get("value_format"), spec.get("value_suffix"))
+                tick_width = max(canvas.stringWidth(label.translate(EXPONENT_ASCII), latin_font, 6.8) for label in labels)
+                left = max(left, tick_width + 10)
             plot_width, plot_height = max(1.0, self.width - left - right), max(1.0, self.height - top - bottom)
             count = max(1, len(x_values) - 1)
 
@@ -1316,16 +1332,6 @@ def _chart_flowable(spec: Mapping[str, Any], *, content_width: float, latin_font
                     canvas.setFillColor(colors.HexColor(fill))
                     canvas.rect(left + x_index * plot_width / x_count, bottom + y_index * plot_height / y_count, plot_width / x_count, plot_height / y_count, fill=1, stroke=0)
             else:
-                values = [number(item) for entry in series for item in list(entry.get("data") or [])]
-                finite = [item for item in values if item is not None]
-                low, high = (min(finite), max(finite)) if finite else (0.0, 1.0)
-                if chart_type == "bar":
-                    # Bar charts express a magnitude against zero.  Include
-                    # that baseline even when every frozen observation shares
-                    # one sign, otherwise the bars extend beyond the frame.
-                    low, high = min(low, 0.0), max(high, 0.0)
-                if low == high:
-                    low, high = low - 1.0, high + 1.0
                 for tick in range(5):
                     y = bottom + plot_height * tick / 4
                     canvas.setStrokeColor(colors.HexColor(TOKEN_COLORS["rule"]))
@@ -1370,10 +1376,7 @@ def _chart_flowable(spec: Mapping[str, Any], *, content_width: float, latin_font
                                 canvas.circle(*point, 1.8, stroke=0, fill=1)
                 canvas.setFont(latin_font, 6.8)
                 canvas.setFillColor(colors.HexColor(TOKEN_COLORS["muted"]))
-                y_digits = chart_axis_precision([low, low + (high - low) / 4], spec.get("value_format"))
-                for tick in range(5):
-                    value = low + (high - low) * tick / 4
-                    label = display_text(value, spec.get("value_format"), digits=y_digits) + str(spec.get("value_suffix") or "")
+                for tick, label in enumerate(labels):
                     _draw_chart_tick(canvas, left - 5, bottom + plot_height * tick / 4 - 2, label, font=latin_font, size=6.8)
             if x_values:
                 ticks = [(value, left + plot_width * ratio) for value, ratio in horizontal[1]] if horizontal else [
@@ -1475,7 +1478,7 @@ def render_pdf(html_content: str, *, chart_specs: Mapping[str, Mapping[str, Any]
         (str(value) for kind, level, value in blocks if kind == "heading" and level == 1),
         "单个期权结构推荐报告",
     )
-    if not is_card and blocks and blocks[0][0] == "paragraph" and str(blocks[0][2]) == "光大证券 金融创新业务总部":
+    if not is_card and blocks and blocks[0][0] in {"header_note", "paragraph"} and str(blocks[0][2]) == "光大证券 金融创新业务总部":
         # The institutional identity lives in the fixed PDF header on every
         # report page, so do not render it twice before the title.
         blocks = blocks[1:]
@@ -1528,7 +1531,11 @@ def render_pdf(html_content: str, *, chart_specs: Mapping[str, Mapping[str, Any]
                     result.append(_paragraph(str(raw), styles["title"], latin_font=latin_font, cjk_font=cjk_font))
                     result.append(HRFlowable(width="100%", thickness=1.25, color=colors.HexColor(TOKEN_COLORS["brand_red"]), spaceAfter=4))
                 elif level == 2:
-                    if not compact:
+                    # A product header may put its underlying on the line above the name.
+                    # The page break must precede both, never split that pair.
+                    if index and source_blocks[index - 1][0] == "header_note":
+                        result[-1].keepWithNext = True
+                    elif not compact:
                         result.append(CondPageBreak(72))
                     heading = _paragraph(str(raw), styles["section"], latin_font=latin_font, cjk_font=cjk_font)
                     rule = HRFlowable(width="100%", thickness=.45, color=colors.HexColor(TOKEN_COLORS["rule_strong"]), spaceAfter=5)
