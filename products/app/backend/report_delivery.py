@@ -1,9 +1,11 @@
 """Host-owned report delivery: a document, not a model's claim to have made one."""
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date
 import re
 from typing import Mapping
+from urllib.parse import quote
 from uuid import uuid5, NAMESPACE_URL
 
 from modules.designer import render
@@ -216,6 +218,10 @@ def _explicit_draft_request(text):
     return any('草稿' in clause and not re.search(
         r'(?:不要|不用|无需|无须|不必|不是|不需要|禁止|不)(?:再)?\s*(?:提供|生成|制作|写|交付)?\s*(?:研究|报告)?草稿', clause)
                for clause in re.split(r'[，,。；;\n]', str(text or '')))
+
+
+_TEMPLATE_LABELS = {'card': '研究简报', 'report': '研究报告', 'quote': '报价表',
+                    'multicard': '多结构简报', 'multireport': '多结构报告'}
 
 
 def _report_template(report):
@@ -484,6 +490,39 @@ class ReportDelivery:
                 break
         return None
 
+    def _distinguish_downloads(self, identity, task_id, documents, reports=None):
+        """Only disambiguate suggested filenames. Preserve stored titles and artifact URLs."""
+        files = {(doc['report_run_id'], doc['format']): doc for doc in documents
+                 if doc.get('report_run_id') and doc.get('title') and doc.get('format') and doc.get('download_url')}
+        if len(files) < 2:
+            return
+
+        def filename_key(stem, fmt):
+            # Native Save As normalizes path separators and appends the extension.
+            return re.sub(r'[/\\:]', '-', stem.strip()).casefold(), fmt
+
+        names = {key: filename_key(doc['title'], key[1]) for key, doc in files.items()}
+        counts = Counter(names.values())
+        if len(counts) == len(files):
+            return
+        if not reports:
+            reports = {row['report_run_id']: row for row in self.results.list_report_runs(identity, task_id)}
+        used = set(counts)
+        for (report_id, fmt), doc in files.items():
+            if counts[names[report_id, fmt]] == 1:
+                continue
+            label = _TEMPLATE_LABELS.get(_report_template(reports.get(report_id, {})), '报告')
+            stem = doc['title'].strip()
+            base = stem if stem.endswith(label) else f'{stem}-{label}'
+            name = f'{base}-1' if base == stem else base
+            index = 1
+            while filename_key(name, fmt) in used:
+                index += 1
+                name = f'{base}-{index}'
+            used.add(filename_key(name, fmt))
+            url = doc['download_url'].partition('#')[0]
+            doc['download_url'] = url + '#display_name=' + quote(f'{name}.{fmt}', safe='')
+
     def deliver_existing_results(self, identity, task_id, request):
         """Use the stored calculations directly for an explicit reuse request."""
         documents = []
@@ -501,6 +540,9 @@ class ReportDelivery:
         text = response.get('text') or response.get('message') or '本任务尚无符合要求的已验证计算结果。'
         output = {**response, 'text': text}
         if documents:
+            self._distinguish_downloads(identity, task_id, documents)
+            if response.get('document'):
+                output['document'] = documents[-1]
             output['documents'] = documents
             output['_assistant_blocks'] = [{'type': 'text', 'text': text}, *documents]
         return output
@@ -662,6 +704,7 @@ class ReportDelivery:
             notices.append('已停止转换；已完成的文件仍可下载，其余格式未转换。')
         status = 'cancelled' if stopped else 'partial' if incomplete and documents else 'needs_input' if incomplete else 'completed'
         text = '\n'.join(notices)
+        self._distinguish_downloads(identity, task_id, documents, reports)
         response = {'status': status, 'text': text, '_assistant_blocks': [{'type': 'text', 'text': text}, *blocks],
                     'documents': documents}
         if documents:
@@ -706,7 +749,6 @@ class ReportDelivery:
                 artifact = next((item for item in current.get('artifacts', [])
                                  if item.get('name') == f'report.{fmt}' and item.get('content')), None)
                 if artifact:
-                    from urllib.parse import quote
                     saved = {'download_url': f'/api/reports/{report_id}/document-artifacts/report.{fmt}?download=1#display_name='
                              + quote(f'{document["title"]}.{fmt}', safe='')}
         try:
@@ -755,13 +797,13 @@ class ReportDelivery:
             document = self.editor.editor_payload(identity, report_id)
             if document['task_id'] != task_id:
                 raise ValidationError('报告不属于当前对话')
-            from urllib.parse import quote
             edited = self.results.get_report_document(identity, report_id)
             source = 'document-artifacts/report.html' if edited else 'artifacts/' + quote(document['source_artifact_name'], safe='/')
             preview = f'/api/reports/{quote(report_id, safe="")}/{source}'
             blocks.append({'type': 'document', 'report_run_id': report_id,
                            'title': document['title'], 'format': 'html',
                            'preview_url': preview, 'download_url': preview + '?download=1#display_name=' + quote(document['title'] + '.html', safe='')})
+        self._distinguish_downloads(identity, task_id, blocks)
         return {**response, '_assistant_blocks': blocks}
 
     def create_document(self, identity, task_id, arguments, *, request_id=None):
@@ -869,13 +911,11 @@ class ReportDelivery:
                 if row.get('report_run_id') in ids}
         documents, missing, incomplete_sources = [], [], []
         stopped = False
-        labels = {'card': '研究简报', 'report': '研究报告', 'quote': '报价表',
-                  'multicard': '多结构简报', 'multireport': '多结构报告'}
         for target in delivery_targets(request):
             if self.tasks.is_cancelled(identity, task_id):
                 stopped = True
                 break
-            label = ('Word' if target['format'] == 'docx' else target['format'].upper()) + labels[target['template']]
+            label = ('Word' if target['format'] == 'docx' else target['format'].upper()) + _TEMPLATE_LABELS[target['template']]
             candidates = [row for identifier, row in rows.items()
                           if ('multi' if row.get('comparison') else '') + row.get('output_type', 'report') == target['template']]
             if not candidates:
@@ -919,6 +959,7 @@ class ReportDelivery:
         if missing and incomplete_sources:
             notice += '\n以下文档的正式分析仍未完整：' + '、'.join(incomplete_sources) + '。'
         text = notice if missing or stopped or incomplete_sources else '\n\n'.join(value for value in (str(response.get('text') or '').strip(), notice) if value)
+        self._distinguish_downloads(identity, task_id, documents, rows)
         output = {**response, 'status': status, 'text': text, 'documents': documents,
                   'state': {**(response.get('state') or {}), 'code': status, 'terminal': True,
                             'retryable': status not in {'completed', 'cancelled'}},
