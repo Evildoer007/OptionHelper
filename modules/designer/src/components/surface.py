@@ -7,7 +7,7 @@ from ..design_system_builder import build_design_system
 
 
 def surface_svg(spec):
-    from ..renderer import chart_axis_precision, display_text
+    from ..renderer import chart_axis_precision, chart_tick_labels, display_text
 
     theme = build_design_system().echarts_theme
     x, y = list(spec.get('x') or []), list(spec.get('y') or [])
@@ -74,12 +74,6 @@ def surface_svg(spec):
     def z(value):
         return (value - minimum) / (maximum - minimum)
 
-    def number(value, value_format=None):
-        scale = 100 if value_format == 'percent' else 1
-        absolute = abs(value * scale)
-        digits = 2 if absolute == 0 or absolute >= 1 else min(10, math.ceil(-math.log10(absolute)) + 2)
-        return display_text(value, value_format, digits=max(digits, chart_axis_precision([lo, hi], value_format)))
-
     def label(a, b, value, anchor='middle'):
         out.append(f'<text x="{a:.2f}" y="{b:.2f}" text-anchor="{anchor}" font-size="12" fill="{theme["axis"]["label"]}">{html.escape(str(value))}</text>')
 
@@ -106,13 +100,14 @@ def surface_svg(spec):
     for items, axis, unit in [(x, 'x', spec.get('x_axis_unit')), (y, 'y', spec.get('y_axis_unit'))]:
         value_format = 'percent' if unit in {'decimal', 'decimal_rate'} else 'number'
         whole_prices = value_format == 'number' and chart_axis_precision(items, axis_name=spec.get(f'{axis}_axis_name')) == 0
-        for index in sorted(set((0, len(items) - 1))):
-            if index < 0:
-                continue
+        indices = sorted({0, len(items) - 1}) if items else []
+        numeric = {index: items[index] for index in indices if finite(items[index])}
+        labels = dict(zip(numeric, chart_tick_labels(list(numeric.values()), value_format)))
+        for index in indices:
             point = project(position(x,index), 0, 0) if axis == 'x' else project(0, position(y,index), 0)
             value = items[index]
             if finite(value):
-                value = display_text(value, digits=0) if whole_prices else number(value, value_format)
+                value = display_text(value, digits=0) if whole_prices else labels[index]
             if axis == 'y' and index > 0:
                 label(point[0] - 12, point[1] - 7, value, 'end')
             else:
@@ -130,11 +125,11 @@ def surface_svg(spec):
             value = minimum + a * (maximum - minimum)
             out.append(f'<rect x="612" y="{85+(1-b)*181.7:.2f}" width="9" height="{(b-a)*181.7+.15:.2f}" fill="{colour(value)}"/>')
     ticks = [lo] if lo == hi else [minimum, *([0] if minimum < 0 < maximum else []), maximum]
-    for value in ticks:
-        label(632, 89 + (1 - z(value)) * 181.7, number(value, spec.get('value_format')), 'start')
-    for value in ticks:
+    labels = chart_tick_labels(ticks, spec.get('value_format'), spec.get('value_suffix'))
+    for value, formatted in zip(ticks, labels):
+        label(632, 89 + (1 - z(value)) * 181.7, formatted, 'start')
         a,b = project(0, 0, z(value))
-        label(a - 9, b + 4, number(value, spec.get('value_format')), 'end')
+        label(a - 9, b + 4, formatted, 'end')
     if finite(spec.get('reference_x')) and x and y and all(finite(value) for value in x+y):
         i = min(range(len(x)), key=lambda index: abs(x[index] - spec['reference_x']))
         j = max(range(len(y)), key=lambda index: y[index])
