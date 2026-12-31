@@ -2244,16 +2244,13 @@ class AppConversationToolExecutor:
                 "executions": execution.get("executions", []),
                 "next_step": str(execution.get("next_step") or "部分候选计算未完成，请查看模块结果。"),
             }
-        title = str(selected_candidates[0].get("product_name") or "期权结构研究")
-        if len(selected_ids) > 1:
-            title = "多结构研究简报" if kind == "card" else "多结构完整报告" if kind == "report" else "多结构参考报价"
         prepared = self._prepare_report(
             identity,
             task_id,
             {
                 "kind": kind,
                 "format": output_format,
-                "title": title,
+                "title": delivery.get("title"),
                 "delivery_mode": "comparison" if len(selected_ids) > 1 else "single",
                 "candidate_ids": selected_ids,
             },
@@ -2594,7 +2591,8 @@ class AppConversationToolExecutor:
                     "module": quote_module,
                     "module_run_ref": quote_refs[quote_module],
                 })
-            title = str(arguments.get("title") or candidate.get("product_name") or "参考报价").strip()
+            default_title = "多结构参考报价" if len(quote_items) > 1 else candidate.get("product_name") or "参考报价"
+            title = str(arguments.get("title") or default_title).strip()
             return {
                 "action": "run",
                 "task_id": task_id,
@@ -2642,9 +2640,13 @@ class AppConversationToolExecutor:
             if selected_refs is None:
                 return _report_needs_input()
             refs_by_candidate[selected_id] = selected_refs
-        title = str(arguments.get("title") or candidate.get("product_name") or "期权结构研究").strip()
-        if delivery_mode == "comparison" and "title" not in arguments:
-            title = "多结构研究简报" if requested_kind == "card" else "多结构完整报告"
+        title = str(arguments.get("title") or "").strip()
+        if not title:
+            if delivery_mode == "comparison":
+                title = "多结构研究简报" if requested_kind == "card" else "多结构完整报告"
+            else:
+                product = str(candidate.get("product_name") or "").strip() or "期权结构"
+                title = product + ("研究简报" if requested_kind == "card" else "研究报告")
         if selected_candidates and all(item.get("recommendation_bound") for item in selected_candidates):
             modules = ["recommender", *modules]
         selection = {
