@@ -20,7 +20,10 @@ from urllib.parse import unquote_to_bytes
 from xml.etree import ElementTree
 
 from .design_tokens import TOKENS
-from .renderer import display_text, chart_axis_precision, chart_category, numeric_line_axis
+from .renderer import (
+    EXPONENT_ASCII, SCIENTIFIC_EXPONENT, chart_axis_precision, chart_category, chart_value_axis, display_text,
+    numeric_line_axis,
+)
 from .system_fonts import windows_font_candidates
 
 from bs4 import BeautifulSoup, NavigableString, Tag
@@ -507,6 +510,22 @@ def _image_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
+def _draw_exponent_label(draw, x, baseline, label, font, fill, anchor):
+    """Place the exponent above the baseline even on CJK fonts missing superscript digits."""
+    match = SCIENTIFIC_EXPONENT.search(label)
+    if not match:
+        return False
+    exponent = match.group().translate(EXPONENT_ASCII)
+    small = _image_font(round(font.size * 0.7))
+    parts = [(label[:match.start()], font, 0), (exponent, small, font.size * 0.4), (label[match.end():], font, 0)]
+    width = sum(draw.textlength(text, font=face) for text, face, _ in parts)
+    x -= width if anchor == "end" else width / 2 if anchor == "middle" else 0
+    for text, face, rise in parts:
+        draw.text((x, baseline - rise), text, font=face, fill=fill, anchor="ls")
+        x += draw.textlength(text, font=face)
+    return True
+
+
 def _interpolate_color(start: str, end: str, ratio: float) -> str:
     ratio = max(0.0, min(1.0, ratio))
     left = ImageColor.getrgb(start)
@@ -528,13 +547,20 @@ def _render_chart_png(spec: Mapping[str, Any]) -> bytes:
     label_font = _image_font(22)
     small_font = _image_font(18)
     left, right, top, bottom = 110, 48, 56, 78
-    plot_width = width - left - right
-    plot_height = height - top - bottom
-    draw.rectangle((left, top, left + plot_width, top + plot_height), outline=TOKENS.colors["rule_strong"], width=2)
     x_values = list(spec.get("x") or [])
     value_format = spec.get("value_format")
     suffix = spec.get("value_suffix")
     maximum_axis_labels = 8
+    y_axis_name = _clean_text(str(spec.get("y_axis_name") or ""))
+    if chart_type != "heatmap":
+        series = [item for item in list(spec.get("series") or []) if isinstance(item, Mapping)]
+        numeric = [_number(value) for item in series for value in list(item.get("data") or [])]
+        values = [value for value in numeric if value is not None]
+        low, high, labels = chart_value_axis(values, chart_type, value_format, suffix)
+        left = max(left, 16 + max(math.ceil(draw.textlength(label, font=small_font)) for label in labels))
+    plot_width = width - left - right
+    plot_height = height - top - bottom
+    draw.rectangle((left, top, left + plot_width, top + plot_height), outline=TOKENS.colors["rule_strong"], width=2)
 
     def draw_text_within_canvas(
         position: tuple[float, float],
@@ -548,7 +574,8 @@ def _render_chart_png(spec: Mapping[str, Any]) -> bytes:
         minimum_y, maximum_y = 2 - box[1], height - 2 - box[3]
         x = min(max(position[0], minimum_x), maximum_x) if minimum_x <= maximum_x else minimum_x
         y = min(max(position[1], minimum_y), maximum_y) if minimum_y <= maximum_y else minimum_y
-        draw.text((x, y), text, fill=fill, font=font)
+        if not _draw_exponent_label(draw, x, y + box[3], text, font, fill, "start"):
+            draw.text((x, y), text, fill=fill, font=font)
 
     def sampled_indices(length: int) -> list[int]:
         if length <= maximum_axis_labels:
@@ -606,20 +633,11 @@ def _render_chart_png(spec: Mapping[str, Any]) -> bytes:
                 font=small_font,
             )
     else:
-        series = [item for item in list(spec.get("series") or []) if isinstance(item, Mapping)]
-        numeric = [_number(value) for item in series for value in list(item.get("data") or [])]
-        values = [value for value in numeric if value is not None]
-        low, high = (min(values), max(values)) if values else (0.0, 1.0)
-        if chart_type == "bar":
-            low, high = min(0.0, low), max(0.0, high)
-        if low == high:
-            low, high = low - 1.0, high + 1.0
-        y_digits = chart_axis_precision([low, low + (high - low) / 4], value_format)
-        for tick in range(5):
+        for tick, label in enumerate(labels):
             y = top + plot_height - plot_height * tick / 4
             draw.line((left, y, left + plot_width, y), fill=TOKENS.colors["rule"], width=1)
-            value = low + (high - low) * tick / 4
-            label = _display_value(value, value_format, suffix, digits=y_digits)
+            if _draw_exponent_label(draw, left - 12, y + 6, label, small_font, TOKENS.colors["muted"], "end"):
+                continue
             box = draw.textbbox((0, 0), label, font=small_font)
             draw_text_within_canvas(
                 (left - (box[2] - box[0]) - 12, y - (box[3] - box[1]) / 2),
@@ -636,6 +654,7 @@ def _render_chart_png(spec: Mapping[str, Any]) -> bytes:
             return left + plot_width * ratio
 
         zero_y = top + plot_height - (0.0 - low) / (high - low) * plot_height
+        legend_start = left + max(200, math.ceil(draw.textlength(y_axis_name, font=small_font)) + 20)
         for series_index, item in enumerate(series):
             color = _CHART_PALETTE[series_index % len(_CHART_PALETTE)]
             item_values = list(item.get("data") or [])
@@ -678,7 +697,7 @@ def _render_chart_png(spec: Mapping[str, Any]) -> bytes:
                         draw.ellipse((x - 6, y - 6, x + 6, y + 6), fill=color)
                     if show_value_labels:
                         draw_text_within_canvas((x + 8, y - 28), _display_value(value, value_format, suffix), fill=color, font=small_font)
-            legend_x = left + 200 + series_index * 210
+            legend_x = legend_start + series_index * 210
             draw.rectangle((legend_x, 29, legend_x + 22, 37), fill=color)
             draw_text_within_canvas(
                 (legend_x + 30, 16),
@@ -701,7 +720,6 @@ def _render_chart_png(spec: Mapping[str, Any]) -> bytes:
             )
 
     x_axis_name = _clean_text(str(spec.get("x_axis_name") or ""))
-    y_axis_name = _clean_text(str(spec.get("y_axis_name") or ""))
     if x_axis_name:
         box = draw.textbbox((0, 0), x_axis_name, font=label_font)
         draw_text_within_canvas(
@@ -862,9 +880,10 @@ def _svg_to_png(data: bytes) -> tuple[bytes, tuple[int, int]]:
             for match in re.finditer(r"url\s*\((.*?)\)", style, re.IGNORECASE | re.DOTALL):
                 if not re.fullmatch(r"#[A-Za-z_][A-Za-z0-9_.:-]*", match.group(1).strip().strip("\"'")):
                     raise WordRenderError("SVG图片不允许引用外部或本地资源。")
-    converted = _svg_to_png_with_svglib(data)
-    if converted is not None:
-        return converted
+    if not any(SCIENTIFIC_EXPONENT.search(node.text or "") for node in root.iter()):
+        converted = _svg_to_png_with_svglib(data)
+        if converted is not None:
+            return converted
     view_box = str(root.get("viewBox") or root.get("viewbox") or "").replace(",", " ").split()
     if len(view_box) == 4:
         offset_x, offset_y, source_width, source_height = (float(value) for value in view_box)
@@ -996,6 +1015,8 @@ def _svg_to_png(data: bytes) -> tuple[bytes, tuple[int, int]]:
                 font = _image_font(font_size)
                 x, y = point(_svg_number(element.get("x")), _svg_number(element.get("y")))
                 anchor = str(paint.get("text-anchor") or element.get("text-anchor") or "start")
+                if _draw_exponent_label(draw, x, y, content, font, fill, anchor):
+                    return
                 box = draw.textbbox((0, 0), content, font=font)
                 if anchor == "middle":
                     x -= (box[2] - box[0]) / 2
